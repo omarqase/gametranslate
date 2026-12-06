@@ -1,0 +1,20 @@
+# ضع هذا الملف بجانب gametranslate.exe
+
+api_key = "sk-27393d280af745d98930b48c824500ae"
+provider = "deepseek"
+model = "deepseek-chat"
+
+# مسار موديل Whisper
+whisper_model = "models/ggml-base.bin"
+
+# عدد الـ threads (أجهزة ضعيفة: 2)
+threads = 2
+
+# حساسية كشف الكلام: صغّر الرقم إذا الأداة ما تلتقط، كبّره إذا التقطت ضجيج/موسيقى
+vad_threshold = 0.012
+
+# مدة السكتة (مللي ثانية) لاعتبار الجملة انتهت
+silence_ms = 600
+
+# كم ثانية تبقى الترجمة على الشاشة
+show_seconds = 6
