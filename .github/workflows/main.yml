@@ -1,0 +1,31 @@
+name: build-installer
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - name: Download Whisper model
+        shell: bash
+        run: |
+          mkdir -p models
+          curl -L -o models/ggml-base.bin https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin
+      - name: Build
+        shell: pwsh
+        env:
+          LIBCLANG_PATH: 'C:\Program Files\LLVM\bin'
+        run: cargo build --release
+      - name: Build Installer
+        shell: pwsh
+        run: |
+          choco install innosetup -y --no-progress
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer\setup.iss
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Installer
+          path: dist/Installer.exe
