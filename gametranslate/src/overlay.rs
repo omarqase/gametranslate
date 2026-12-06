@@ -27,18 +27,32 @@ pub fn show(text: String, secs: u64) {
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
         WM_TIMER => {
-            if let Ok(mut s) = STATE.lock() {
+            let (show_it, hide_it) = {
+                let mut s = match STATE.lock() {
+                    Ok(s) => s,
+                    Err(_) => return LRESULT(0),
+                };
                 if s.version != s.shown {
                     s.shown = s.version;
-                    let _ = InvalidateRect(hwnd, None, true);
-                    let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-                    let _ = SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                    (true, false)
                 } else if let Some(e) = s.expires {
                     if Instant::now() > e {
                         s.expires = None;
-                        let _ = ShowWindow(hwnd, SW_HIDE);
+                        (false, true)
+                    } else {
+                        (false, false)
                     }
+                } else {
+                    (false, false)
                 }
+            };
+            if show_it {
+                let _ = InvalidateRect(hwnd, None, true);
+                let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+                let _ = SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            }
+            if hide_it {
+                let _ = ShowWindow(hwnd, SW_HIDE);
             }
             LRESULT(0)
         }

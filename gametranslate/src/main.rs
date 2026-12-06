@@ -4,6 +4,7 @@ mod audio;
 mod config;
 mod gamedetect;
 mod glossary;
+mod log;
 mod overlay;
 mod translate;
 mod ui;
@@ -23,9 +24,15 @@ pub fn start_worker(key: String) {
         cfg.api_key = key;
     }
     std::thread::spawn(move || {
-        if let Err(e) = worker(cfg, my) {
-            ui::status(&format!("خطأ: {e}"));
-            overlay::show(format!("خطأ: {e}"), 10);
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| worker(cfg, my)));
+        match r {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => {
+                log::log(&format!("ERROR: {e:?}"));
+                ui::status(&format!("خطأ: {e}"));
+                overlay::show(format!("خطأ: {e}"), 10);
+            }
+            Err(_) => ui::status("حصل خلل داخلي - شوف الملف log.txt"),
         }
     });
 }
@@ -43,13 +50,16 @@ fn worker(cfg: config::Config, my: u64) -> anyhow::Result<()> {
         let p = std::path::Path::new(&cfg.whisper_model);
         if p.is_absolute() { p.to_path_buf() } else { config::exe_dir().join(p) }
     };
+    log::log(&format!("loading model {}", model.display()));
     let mut asr = asr::Asr::new(&model.to_string_lossy(), cfg.threads)?;
+    log::log("model loaded");
     let glossary = glossary::Glossary::load();
     let mut translator = translate::Translator::new(cfg.clone());
     let mut seg = vad::Segmenter::new(cfg.vad_threshold, cfg.silence_ms);
 
     let (tx, rx) = mpsc::channel::<Vec<f32>>();
     let _stream = audio::start(tx)?;
+    log::log("audio started");
     ui::status("شغّال ✓ - شغّل اللعبة وراح تظهر الترجمة أسفل الشاشة");
     overlay::show("المترجم جاهز ✓".into(), 3);
 
@@ -70,6 +80,7 @@ fn worker(cfg: config::Config, my: u64) -> anyhow::Result<()> {
             };
             let exe = gamedetect::foreground_exe().unwrap_or_default();
             let (game, terms) = glossary.for_exe(&exe);
+            log::log(&format!("heard: {text}"));
             match translator.translate(&game, &terms, &text) {
                 Ok(ar) => overlay::show(ar, cfg.show_seconds),
                 Err(e) => {
@@ -83,6 +94,8 @@ fn worker(cfg: config::Config, my: u64) -> anyhow::Result<()> {
 }
 
 fn main() {
+    std::panic::set_hook(Box::new(|i| log::log(&format!("PANIC: {i}"))));
+    log::log("app started");
     unsafe { let _ = SetPriorityClass(GetCurrentProcess(), BELOW_NORMAL_PRIORITY_CLASS); }
     ui::status("متوقف");
     std::thread::spawn(overlay::run);
