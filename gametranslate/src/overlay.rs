@@ -61,7 +61,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             rc.left += 20;
             rc.right -= 20;
             rc.top += 10;
-            DrawTextW(hdc, &mut wide, &mut rc, DT_RTL_READING | DT_RIGHT | DT_WORDBREAK | DT_NOPREFIX);
+            DrawTextW(hdc, &mut wide, &mut rc, DT_RTLREADING | DT_RIGHT | DT_WORDBREAK | DT_NOPREFIX);
             SelectObject(hdc, old);
             let _ = DeleteObject(font);
             let _ = EndPaint(hwnd, &ps);
