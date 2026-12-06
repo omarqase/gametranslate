@@ -1,4 +1,5 @@
 // نافذة شفافة فوق كل النوافذ، لا تلتقط الماوس، وتعرض العربية صح (RTL + تشكيل الحروف)
+use crate::log::log;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use windows::core::{w, PCWSTR};
@@ -47,6 +48,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 }
             };
             if show_it {
+                log("overlay: show");
                 let _ = InvalidateRect(hwnd, None, true);
                 let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
                 let _ = SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
@@ -57,6 +59,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             LRESULT(0)
         }
         WM_PAINT => {
+            log("overlay: paint");
             let mut ps = PAINTSTRUCT::default();
             let hdc = BeginPaint(hwnd, &mut ps);
             let mut rc = RECT::default();
@@ -100,6 +103,7 @@ pub fn run() {
             lpszClassName: class,
             ..Default::default()
         };
+        log("overlay: run");
         RegisterClassW(&wc);
 
         let sw = GetSystemMetrics(SM_CXSCREEN);
@@ -121,9 +125,11 @@ pub fn run() {
             None,
         )
         .expect("فشل إنشاء نافذة الترجمة");
+        log("overlay: window created");
         let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 215, LWA_ALPHA);
         SetTimer(hwnd, 1, 100, None);
 
+        log("overlay: loop");
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, HWND::default(), 0, 0).as_bool() {
             let _ = TranslateMessage(&msg);
