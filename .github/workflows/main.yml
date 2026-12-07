@@ -15,7 +15,7 @@ jobs:
           python-version: '3.11'
       - run: pip install -r requirements.txt pyinstaller
       - run: python download_models.py
-      - run: pyinstaller --noconfirm --onedir --noconsole --name GameTranslate --collect-all faster_whisper --collect-all ctranslate2 --collect-all tokenizers --collect-all onnxruntime app.py
+      - run: pyinstaller --noconfirm --onedir --noconsole --name GameTranslate --collect-all faster_whisper --collect-all ctranslate2 --collect-all tokenizers --collect-all onnxruntime --collect-all vosk app.py
       - shell: pwsh
         run: |
           choco install innosetup -y --no-progress
