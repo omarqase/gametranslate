@@ -130,7 +130,8 @@ class Translator:
             + "أجب بالترجمة فقط."
         )
         body = json.dumps({
-            "model": "deepseek-chat",
+            "model": "deepseek-flash",
+            "thinking": {"type": "disabled"},
             "max_tokens": 120,
             "temperature": 0.3,
             "stream": True,
@@ -425,6 +426,7 @@ class Engine:
 
                 if last_partial and time.time() - last_change >= idle:
                     emit(json.loads(rec.FinalResult()).get("text", ""))
+                    rec.Reset()
                     last_partial = ""
 
         except Exception as e:
