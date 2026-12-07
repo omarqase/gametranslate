@@ -25,7 +25,7 @@ DEFAULTS = {
     "model": "tiny",
     "threads": 4,
     "vad_threshold": 0.01,
-    "silence_ms": 350,
+    "silence_ms": 250,
     "show_seconds": 6,
 }
 
@@ -191,7 +191,7 @@ class Segmenter:
     FRAME = 480          # 30ms @16k
     PRE = 3200           # 200ms
     MIN = 6400           # 400ms
-    MAXLEN = 16000 * 7   # 7s
+    MAXLEN = 16000 * 4   # 4s
 
     def __init__(self, thr, sil_ms):
         self.thr = thr
@@ -336,7 +336,7 @@ class Engine:
             def tr_worker():
                 while not ev.is_set():
                     try:
-                        text, game, terms = tq.get(timeout=0.2)
+                        text, game, terms, asr_s = tq.get(timeout=0.2)
                     except queue.Empty:
                         continue
                     t1 = time.time()
@@ -349,7 +349,9 @@ class Engine:
 
                     try:
                         ar = tr.translate(cfg["api_key"], game, terms, text, part)
-                        log(f"tr {time.time() - t1:.1f}s (first {first[0] or 0:.1f}s): {ar}")
+                        tr_s = time.time() - t1
+                        log(f"tr {tr_s:.1f}s (first {first[0] or 0:.1f}s): {ar}")
+                        self.status(f"شغّال ✓ | آخر جملة: التعرف {asr_s:.1f}ث + الترجمة {tr_s:.1f}ث")
                         self.ui_q.put(("sub", ar, show))
                     except Exception as e:
                         log(f"translate error: {e}")
@@ -397,14 +399,15 @@ class Engine:
                         since += 1
                         if since >= 10:
                             lang = None
-                    log(f"asr {time.time() - t0:.1f}s ({len(utt) / 16000:.1f}s audio, {info.language}): {text}")
+                    asr_s = time.time() - t0
+                    log(f"asr {asr_s:.1f}s ({len(utt) / 16000:.1f}s audio, {info.language}): {text}")
                     if not text or is_junk(text):
                         continue
                     self.ui_q.put(("sub", text, show))  # نعرض الأصل فوراً لحد ما توصل الترجمة
                     game, terms = self.glossary.for_exe(foreground_exe())
                     while tq.qsize() > 2:
                         tq.get_nowait()
-                    tq.put((text, game, terms))
+                    tq.put((text, game, terms, asr_s))
         except Exception as e:
             log("ERROR: " + traceback.format_exc())
             self.status(f"خطأ: {e}")
@@ -478,12 +481,6 @@ class App:
                                   wraplength=w - 40, justify="right", anchor="e")
         self.sub_label.pack(fill="both", expand=True, padx=20, pady=8)
         o.withdraw()
-
-        try:
-            import psutil
-            psutil.Process().nice(psutil.BELOW_NORMAL_PRIORITY_CLASS)
-        except Exception:
-            pass
 
         r.protocol("WM_DELETE_WINDOW", self.close)
         r.after(100, self.poll)
