@@ -23,6 +23,14 @@ jobs:
         env:
           LIBCLANG_PATH: 'C:\Program Files\LLVM\bin'
           RUSTFLAGS: '-C target-feature=+crt-static'
+          GGML_NATIVE: 'OFF'
+          GGML_AVX2: 'OFF'
+          GGML_AVX512: 'OFF'
+          GGML_FMA: 'OFF'
+          GGML_F16C: 'OFF'
+          WHISPER_NO_AVX2: 'ON'
+          WHISPER_NO_FMA: 'ON'
+          WHISPER_NO_F16C: 'ON'
         run: cargo build --release --target x86_64-pc-windows-msvc
       - name: Build Installer
         shell: pwsh
