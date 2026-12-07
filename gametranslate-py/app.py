@@ -42,8 +42,10 @@ def load_cfg():
     cfg = dict(DEFAULTS)
     try:
         stored = json.loads(CFG_PATH.read_text(encoding="utf-8"))
-        cfg["gemini_api_key"] = stored.get("gemini_api_key", stored.get("api_key", ""))
+        cfg["gemini_api_key"] = stored.get("gemini_api_key", "")
         cfg["model"] = stored.get("model", "sherpa")
+        if cfg["model"] == "tiny.en":
+            cfg["model"] = "sherpa"
         if cfg["model"] not in ("sherpa", "tiny.en", "base.en", "tiny", "vosk"):
             cfg["model"] = "sherpa"
         adv = stored.get("advanced", {})
@@ -436,7 +438,7 @@ class Engine:
             decoder = model_dir / "decoder-epoch-99-avg-1-chunk-16-left-128.int8.onnx"
             joiner = model_dir / "joiner-epoch-99-avg-1-chunk-16-left-128.int8.onnx"
             tokens = model_dir / "tokens.txt"
-            if not all((encoder, decoder, joiner, tokens.exists())):
+            if not all((encoder.is_file(), decoder.is_file(), joiner.is_file(), tokens.is_file())):
                 raise RuntimeError("ملفات نموذج Sherpa غير مكتملة؛ احذف مجلد models/sherpa-zipformer-en وأعد التشغيل")
 
             threads = max(1, min(int(cfg.get("threads", 4)), os.cpu_count() or 4))
