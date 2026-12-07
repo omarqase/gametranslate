@@ -3,3 +3,4 @@ PyAudioWPatch
 numpy
 psutil
 huggingface_hub
+vosk
