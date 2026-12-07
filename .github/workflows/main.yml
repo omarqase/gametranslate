@@ -1,4 +1,4 @@
-name: build-installer
+name: build-installer-py
 on:
   push:
   workflow_dispatch:
@@ -7,45 +7,20 @@ jobs:
     runs-on: windows-latest
     defaults:
       run:
-        working-directory: gametranslate
+        working-directory: gametranslate-py
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v5
         with:
-          targets: x86_64-pc-windows-msvc
-      - name: Download Whisper model
-        shell: bash
-        run: |
-          mkdir -p models
-          curl -L -o models/ggml-base.bin https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin
-      - name: Force old-CPU flags
-        shell: pwsh
-        run: |
-          $f = "$env:RUNNER_TEMP\old_cpu.cmake"
-          @'
-          set(GGML_NATIVE OFF CACHE BOOL "" FORCE)
-          set(GGML_AVX2 OFF CACHE BOOL "" FORCE)
-          set(GGML_AVX512 OFF CACHE BOOL "" FORCE)
-          set(GGML_FMA OFF CACHE BOOL "" FORCE)
-          set(GGML_F16C OFF CACHE BOOL "" FORCE)
-          set(WHISPER_NO_AVX2 ON CACHE BOOL "" FORCE)
-          set(WHISPER_NO_FMA ON CACHE BOOL "" FORCE)
-          set(WHISPER_NO_F16C ON CACHE BOOL "" FORCE)
-          '@ | Out-File -Encoding ascii $f
-          $p = $f -replace '\\','/'
-          "CMAKE_PROJECT_INCLUDE_BEFORE=$p" | Out-File -Append -Encoding ascii $env:GITHUB_ENV
-      - name: Build
-        shell: pwsh
-        env:
-          LIBCLANG_PATH: 'C:\Program Files\LLVM\bin'
-          RUSTFLAGS: '-C target-feature=+crt-static'
-        run: cargo build --release --target x86_64-pc-windows-msvc
-      - name: Build Installer
-        shell: pwsh
+          python-version: '3.11'
+      - run: pip install -r requirements.txt pyinstaller
+      - run: python download_models.py
+      - run: pyinstaller --noconfirm --onedir --noconsole --name GameTranslate --collect-all faster_whisper --collect-all ctranslate2 --collect-all tokenizers --collect-all onnxruntime app.py
+      - shell: pwsh
         run: |
           choco install innosetup -y --no-progress
           & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer\setup.iss
       - uses: actions/upload-artifact@v4
         with:
           name: Installer
-          path: gametranslate/dist/Installer.exe
+          path: gametranslate-py/out/Installer.exe
