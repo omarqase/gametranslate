@@ -18,19 +18,27 @@ jobs:
         run: |
           mkdir -p models
           curl -L -o models/ggml-base.bin https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin
+      - name: Force old-CPU flags
+        shell: pwsh
+        run: |
+          $f = "$env:RUNNER_TEMP\old_cpu.cmake"
+          @'
+          set(GGML_NATIVE OFF CACHE BOOL "" FORCE)
+          set(GGML_AVX2 OFF CACHE BOOL "" FORCE)
+          set(GGML_AVX512 OFF CACHE BOOL "" FORCE)
+          set(GGML_FMA OFF CACHE BOOL "" FORCE)
+          set(GGML_F16C OFF CACHE BOOL "" FORCE)
+          set(WHISPER_NO_AVX2 ON CACHE BOOL "" FORCE)
+          set(WHISPER_NO_FMA ON CACHE BOOL "" FORCE)
+          set(WHISPER_NO_F16C ON CACHE BOOL "" FORCE)
+          '@ | Out-File -Encoding ascii $f
+          $p = $f -replace '\\','/'
+          "CMAKE_PROJECT_INCLUDE_BEFORE=$p" | Out-File -Append -Encoding ascii $env:GITHUB_ENV
       - name: Build
         shell: pwsh
         env:
           LIBCLANG_PATH: 'C:\Program Files\LLVM\bin'
           RUSTFLAGS: '-C target-feature=+crt-static'
-          GGML_NATIVE: 'OFF'
-          GGML_AVX2: 'OFF'
-          GGML_AVX512: 'OFF'
-          GGML_FMA: 'OFF'
-          GGML_F16C: 'OFF'
-          WHISPER_NO_AVX2: 'ON'
-          WHISPER_NO_FMA: 'ON'
-          WHISPER_NO_F16C: 'ON'
         run: cargo build --release --target x86_64-pc-windows-msvc
       - name: Build Installer
         shell: pwsh
