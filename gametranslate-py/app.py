@@ -45,7 +45,7 @@ def load_cfg():
         for k in ("api_key", "model"):
             if k in stored:
                 cfg[k] = stored[k]
-        if cfg["model"] not in ("tiny.en", "base.en", "tiny"):
+        if cfg["model"] not in ("tiny.en", "base.en", "tiny", "vosk"):
             cfg["model"] = "tiny.en"
         adv = stored.get("advanced", {})
         cfg.update(adv)
@@ -316,6 +316,98 @@ class Engine:
     def stop(self):
         self.stop_ev.set()
 
+    def _translator_thread(self, cfg, ev, tq, tr):
+        show = cfg["show_seconds"]
+
+        def tr_worker():
+            while not ev.is_set():
+                try:
+                    text, game, terms, asr_s = tq.get(timeout=0.2)
+                except queue.Empty:
+                    continue
+                t1 = time.time()
+                first = [None]
+
+                def part(x):
+                    if first[0] is None:
+                        first[0] = time.time() - t1
+                    self.ui_q.put(("sub", x, show))
+
+                try:
+                    ar = tr.translate(cfg["api_key"], game, terms, text, part)
+                    tr_s = time.time() - t1
+                    log(f"tr {tr_s:.1f}s (first {first[0] or 0:.1f}s): {ar}")
+                    self.status(f"شغّال ✓ | آخر جملة: التعرف {asr_s:.1f}ث + الترجمة {tr_s:.1f}ث")
+                    self.ui_q.put(("sub", ar, show))
+                except Exception as e:
+                    log(f"translate error: {e}")
+                    self.status(f"تعذرت الترجمة: {e}")
+                    self.ui_q.put(("sub", "(تعذرت الترجمة) " + text, show))
+
+        threading.Thread(target=tr_worker, daemon=True).start()
+
+    def _run_vosk(self, cfg, ev):
+        cap = None
+        try:
+            self.status("جاري تحميل الموديل...")
+            from vosk import Model, KaldiRecognizer, SetLogLevel
+            SetLogLevel(-1)
+            model = Model(str(BASE / "models" / "vosk"))
+            rec = KaldiRecognizer(model, 16000)
+            log("vosk model loaded")
+            q = queue.Queue()
+            tq = queue.Queue()
+            tr = Translator()
+            try:
+                tr._conn().connect()
+            except Exception as e:
+                log(f"pre-connect failed: {e}")
+            self._translator_thread(cfg, ev, tq, tr)
+            cap = Capture(q)
+            cap.start()
+            self.status("شغّال ✓ (وضع لحظي) - شغّل الفيديو أو اللعبة")
+            self.ui_q.put(("sub", "المترجم جاهز ✓", 3))
+            idle = float(cfg.get("vosk_idle", 0.3))
+            last_partial, last_change = "", time.time()
+            skip = {"the", "a", "uh", "huh", "hmm", "um", "oh", "ah"}
+
+            def emit(text):
+                text = text.strip()
+                if len(text) < 3 or text.lower() in skip:
+                    return
+                log(f"vosk: {text}")
+                game, terms = self.glossary.for_exe(foreground_exe())
+                while tq.qsize() > 2:
+                    tq.get_nowait()
+                tq.put((text, game, terms, 0.0))
+
+            while not ev.is_set():
+                try:
+                    chunk = q.get(timeout=0.1)
+                except queue.Empty:
+                    chunk = None
+                if chunk is not None:
+                    pcm = (np.clip(chunk, -1, 1) * 32767).astype(np.int16).tobytes()
+                    if rec.AcceptWaveform(pcm):
+                        emit(json.loads(rec.Result()).get("text", ""))
+                        last_partial = ""
+                        continue
+                    part = json.loads(rec.PartialResult()).get("partial", "").strip()
+                    if part != last_partial:
+                        last_partial, last_change = part, time.time()
+                # لو الجزئي ثبت فترة قصيرة، نعتبر العبارة انتهت ونترجمها فوراً
+                if last_partial and time.time() - last_change >= idle:
+                    emit(json.loads(rec.FinalResult()).get("text", ""))
+                    last_partial = ""
+        except Exception as e:
+            log("ERROR: " + traceback.format_exc())
+            self.status(f"خطأ: {e}")
+            self.ui_q.put(("stopped",))
+        finally:
+            if cap:
+                cap.stop()
+            log("worker ended")
+
     def _run(self, cfg, ev):
         cap = None
         try:
@@ -323,6 +415,8 @@ class Engine:
                 self.status("اكتب مفتاح DeepSeek API أولاً")
                 self.ui_q.put(("stopped",))
                 return
+            if cfg["model"] == "vosk":
+                return self._run_vosk(cfg, ev)
             self.status("جاري تحميل الموديل...")
             from faster_whisper import WhisperModel
             mdir = BASE / "models" / cfg["model"]
@@ -344,32 +438,7 @@ class Engine:
                 log(f"pre-connect failed: {e}")
             show = cfg["show_seconds"]
 
-            def tr_worker():
-                while not ev.is_set():
-                    try:
-                        text, game, terms, asr_s = tq.get(timeout=0.2)
-                    except queue.Empty:
-                        continue
-                    t1 = time.time()
-                    first = [None]
-
-                    def part(s):
-                        if first[0] is None:
-                            first[0] = time.time() - t1
-                        self.ui_q.put(("sub", s, show))
-
-                    try:
-                        ar = tr.translate(cfg["api_key"], game, terms, text, part)
-                        tr_s = time.time() - t1
-                        log(f"tr {tr_s:.1f}s (first {first[0] or 0:.1f}s): {ar}")
-                        self.status(f"شغّال ✓ | آخر جملة: التعرف {asr_s:.1f}ث + الترجمة {tr_s:.1f}ث")
-                        self.ui_q.put(("sub", ar, show))
-                    except Exception as e:
-                        log(f"translate error: {e}")
-                        self.status(f"تعذرت الترجمة: {e}")
-                        self.ui_q.put(("sub", "(تعذرت الترجمة) " + text, show))
-
-            threading.Thread(target=tr_worker, daemon=True).start()
+            self._translator_thread(cfg, ev, tq, tr)
 
             cap = Capture(q)
             cap.start()
@@ -456,7 +525,7 @@ class App:
 
         r = self.root = tk.Tk()
         r.title("GameTranslate - مترجم الألعاب")
-        r.geometry("440x390")
+        r.geometry("440x420")
         r.resizable(False, False)
         f = ("Segoe UI", 11)
 
@@ -468,7 +537,8 @@ class App:
         self.model_var = tk.StringVar(value=self.cfg["model"])
         for txt, val in (("سريع - إنجليزي فقط (tiny.en)", "tiny.en"),
                          ("أدق - إنجليزي فقط (base.en)", "base.en"),
-                         ("أي لغة (tiny)", "tiny")):
+                         ("أي لغة (tiny)", "tiny"),
+                         ("لحظي - أسرع بكثير بدقة أقل (Vosk)", "vosk")):
             tk.Radiobutton(r, text=txt, variable=self.model_var, value=val, font=f, anchor="e").pack(fill="x", padx=20)
 
         self.btn = tk.Button(r, text="تشغيل الترجمة", font=("Segoe UI", 13, "bold"), command=self.toggle, height=2)
