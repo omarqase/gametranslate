@@ -63,20 +63,33 @@ fn worker(cfg: config::Config, my: u64) -> anyhow::Result<()> {
     ui::status("شغّال ✓ - شغّل اللعبة وراح تظهر الترجمة أسفل الشاشة");
     overlay::show("المترجم جاهز ✓".into(), 3);
 
+    let mut chunks: u64 = 0;
+    let mut peak: f32 = 0.0;
+    let mut last = std::time::Instant::now();
     loop {
         if GEN.load(Ordering::SeqCst) != my {
             break;
+        }
+        if last.elapsed() >= Duration::from_secs(5) {
+            log::log(&format!("audio: chunks={chunks} peak={peak:.4} threshold={}", cfg.vad_threshold));
+            peak = 0.0;
+            last = std::time::Instant::now();
         }
         let chunk = match rx.recv_timeout(Duration::from_millis(200)) {
             Ok(c) => c,
             Err(RecvTimeoutError::Timeout) => continue,
             Err(RecvTimeoutError::Disconnected) => break,
         };
+        chunks += 1;
+        for x in &chunk {
+            if x.abs() > peak { peak = x.abs(); }
+        }
         for utt in seg.push(&chunk) {
+            log::log(&format!("utterance: {} samples", utt.len()));
             let text = match asr.transcribe(&utt) {
                 Ok(t) if !t.is_empty() => t,
-                Ok(_) => continue,
-                Err(_) => continue,
+                Ok(_) => { log::log("asr: empty/filtered"); continue; }
+                Err(e) => { log::log(&format!("asr error: {e}")); continue; }
             };
             let exe = gamedetect::foreground_exe().unwrap_or_default();
             let (game, terms) = glossary.for_exe(&exe);
