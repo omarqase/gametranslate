@@ -62,26 +62,35 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             log("overlay: paint");
             let mut ps = PAINTSTRUCT::default();
             let hdc = BeginPaint(hwnd, &mut ps);
+            log("overlay: beginpaint ok");
             let mut rc = RECT::default();
             let _ = GetClientRect(hwnd, &mut rc);
-            FillRect(hdc, &rc, HBRUSH(GetStockObject(BLACK_BRUSH).0));
-            SetBkMode(hdc, TRANSPARENT);
-            SetTextColor(hdc, COLORREF(0x00FFFFFF));
-            let font = CreateFontW(
-                34, 0, 0, 0, FW_BOLD.0 as i32, 0, 0, 0,
-                DEFAULT_CHARSET.0 as u32, OUT_DEFAULT_PRECIS.0 as u32, CLIP_DEFAULT_PRECIS.0 as u32, CLEARTYPE_QUALITY.0 as u32, 0,
-                w!("Segoe UI"),
-            );
-            let old = SelectObject(hdc, font);
+            let brush = GetStockObject(BLACK_BRUSH);
+            FillRect(hdc, &rc, HBRUSH(brush.0));
+            log("overlay: fill ok");
             let text = STATE.lock().map(|s| s.text.clone()).unwrap_or_default();
-            let mut wide: Vec<u16> = text.encode_utf16().collect();
-            rc.left += 20;
-            rc.right -= 20;
-            rc.top += 10;
-            DrawTextW(hdc, &mut wide, &mut rc, DT_RTLREADING | DT_RIGHT | DT_WORDBREAK | DT_NOPREFIX);
-            SelectObject(hdc, old);
-            let _ = DeleteObject(font);
+            if !text.trim().is_empty() {
+                SetBkMode(hdc, TRANSPARENT);
+                SetTextColor(hdc, COLORREF(0x00FFFFFF));
+                let font = CreateFontW(
+                    34, 0, 0, 0, FW_BOLD.0 as i32, 0, 0, 0,
+                    DEFAULT_CHARSET.0 as u32, OUT_DEFAULT_PRECIS.0 as u32, CLIP_DEFAULT_PRECIS.0 as u32, CLEARTYPE_QUALITY.0 as u32, 0,
+                    w!("Segoe UI"),
+                );
+                log("overlay: font ok");
+                let old = SelectObject(hdc, font);
+                let mut wide: Vec<u16> = text.encode_utf16().collect();
+                rc.left += 20;
+                rc.right -= 20;
+                rc.top += 10;
+                log("overlay: drawtext");
+                DrawTextW(hdc, &mut wide, &mut rc, DT_RTLREADING | DT_RIGHT | DT_WORDBREAK | DT_NOPREFIX);
+                log("overlay: drawtext ok");
+                SelectObject(hdc, old);
+                let _ = DeleteObject(font);
+            }
             let _ = EndPaint(hwnd, &ps);
+            log("overlay: paint done");
             LRESULT(0)
         }
         WM_DESTROY => {
