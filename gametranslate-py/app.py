@@ -361,7 +361,7 @@ class Engine:
                 vosk_dir = internal / "vosk"
 
                 if vosk_dir.exists():
-                    os.add_dll_directory(str(vosk_dir))
+                    self._vosk_dll_handle = os.add_dll_directory(str(vosk_dir))
 
             from vosk import Model, KaldiRecognizer, SetLogLevel
 
