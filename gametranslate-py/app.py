@@ -347,95 +347,95 @@ class Engine:
         threading.Thread(target=tr_worker, daemon=True).start()
 
 
-def _run_vosk(self, cfg, ev):
-    cap = None
-    try:
-        self.status("جاري تحميل الموديل...")
-
-        import os
-        import sys
-        from pathlib import Path
-
-        if getattr(sys, "frozen", False):
-            internal = Path(sys.executable).parent / "_internal"
-            vosk_dir = internal / "vosk"
-
-            if vosk_dir.exists():
-                os.add_dll_directory(str(vosk_dir))
-
-        from vosk import Model, KaldiRecognizer, SetLogLevel
-
-        SetLogLevel(-1)
-        model = Model(str(BASE / "models" / "vosk"))
-        rec = KaldiRecognizer(model, 16000)
-
-        log("vosk model loaded")
-
-        q = queue.Queue()
-        tq = queue.Queue()
-        tr = Translator()
-
+    def _run_vosk(self, cfg, ev):
+        cap = None
         try:
-            tr._conn().connect()
-        except Exception as e:
-            log(f"pre-connect failed: {e}")
+            self.status("جاري تحميل الموديل...")
 
-        self._translator_thread(cfg, ev, tq, tr)
-        cap = Capture(q)
-        cap.start()
+            import os
+            import sys
+            from pathlib import Path
 
-        self.status("شغّال ✓ (وضع لحظي) - شغّل الفيديو أو اللعبة")
-        self.ui_q.put(("sub", "المترجم جاهز ✓", 3))
+            if getattr(sys, "frozen", False):
+                internal = Path(sys.executable).parent / "_internal"
+                vosk_dir = internal / "vosk"
 
-        idle = float(cfg.get("vosk_idle", 0.3))
-        last_partial, last_change = "", time.time()
-        skip = {"the", "a", "uh", "huh", "hmm", "um", "oh", "ah"}
+                if vosk_dir.exists():
+                    os.add_dll_directory(str(vosk_dir))
 
-        def emit(text):
-            text = text.strip()
-            if len(text) < 3 or text.lower() in skip:
-                return
+            from vosk import Model, KaldiRecognizer, SetLogLevel
 
-            log(f"vosk: {text}")
-            game, terms = self.glossary.for_exe(foreground_exe())
+            SetLogLevel(-1)
+            model = Model(str(BASE / "models" / "vosk"))
+            rec = KaldiRecognizer(model, 16000)
 
-            while tq.qsize() > 2:
-                tq.get_nowait()
+            log("vosk model loaded")
 
-            tq.put((text, game, terms, 0.0))
+            q = queue.Queue()
+            tq = queue.Queue()
+            tr = Translator()
 
-        while not ev.is_set():
             try:
-                chunk = q.get(timeout=0.1)
-            except queue.Empty:
-                chunk = None
+                tr._conn().connect()
+            except Exception as e:
+                log(f"pre-connect failed: {e}")
 
-            if chunk is not None:
-                pcm = (np.clip(chunk, -1, 1) * 32767).astype(np.int16).tobytes()
+            self._translator_thread(cfg, ev, tq, tr)
+            cap = Capture(q)
+            cap.start()
 
-                if rec.AcceptWaveform(pcm):
-                    emit(json.loads(rec.Result()).get("text", ""))
+            self.status("شغّال ✓ (وضع لحظي) - شغّل الفيديو أو اللعبة")
+            self.ui_q.put(("sub", "المترجم جاهز ✓", 3))
+
+            idle = float(cfg.get("vosk_idle", 0.3))
+            last_partial, last_change = "", time.time()
+            skip = {"the", "a", "uh", "huh", "hmm", "um", "oh", "ah"}
+
+            def emit(text):
+                text = text.strip()
+                if len(text) < 3 or text.lower() in skip:
+                    return
+
+                log(f"vosk: {text}")
+                game, terms = self.glossary.for_exe(foreground_exe())
+
+                while tq.qsize() > 2:
+                    tq.get_nowait()
+
+                tq.put((text, game, terms, 0.0))
+
+            while not ev.is_set():
+                try:
+                    chunk = q.get(timeout=0.1)
+                except queue.Empty:
+                    chunk = None
+
+                if chunk is not None:
+                    pcm = (np.clip(chunk, -1, 1) * 32767).astype(np.int16).tobytes()
+
+                    if rec.AcceptWaveform(pcm):
+                        emit(json.loads(rec.Result()).get("text", ""))
+                        last_partial = ""
+                        continue
+
+                    part = json.loads(rec.PartialResult()).get("partial", "").strip()
+
+                    if part != last_partial:
+                        last_partial, last_change = part, time.time()
+
+                if last_partial and time.time() - last_change >= idle:
+                    emit(json.loads(rec.FinalResult()).get("text", ""))
                     last_partial = ""
-                    continue
 
-                part = json.loads(rec.PartialResult()).get("partial", "").strip()
+        except Exception as e:
+            log("ERROR: " + traceback.format_exc())
+            self.status(f"خطأ: {e}")
+            self.ui_q.put(("stopped",))
 
-                if part != last_partial:
-                    last_partial, last_change = part, time.time()
-
-            if last_partial and time.time() - last_change >= idle:
-                emit(json.loads(rec.FinalResult()).get("text", ""))
-                last_partial = ""
-
-    except Exception as e:
-        log("ERROR: " + traceback.format_exc())
-        self.status(f"خطأ: {e}")
-        self.ui_q.put(("stopped",))
-
-    finally:
-        if cap:
-            cap.stop()
-        log("worker ended")
+        finally:
+            if cap:
+                cap.stop()
+            log("worker ended")
 
 
     def _run(self, cfg, ev):
