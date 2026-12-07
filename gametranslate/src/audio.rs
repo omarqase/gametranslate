@@ -43,8 +43,9 @@ pub fn start(tx: Sender<Vec<f32>>) -> Result<cpal::Stream> {
     let ch = cfg.channels() as usize;
     let mut rs = Resampler::new(cfg.sample_rate().0);
     let fmt = cfg.sample_format();
+    crate::log::log(&format!("device: {:?} sr={} ch={} fmt={:?}", dev.name().unwrap_or_default(), cfg.sample_rate().0, ch, fmt));
     let sc: cpal::StreamConfig = cfg.into();
-    let err_fn = |e| eprintln!("خطأ في الصوت: {e}");
+    let err_fn = |e| crate::log::log(&format!("audio error: {e}"));
 
     let stream = match fmt {
         SampleFormat::F32 => dev.build_input_stream(
