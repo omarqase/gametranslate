@@ -26,13 +26,22 @@ Name: "{group}\Uninstall GameTranslate"; Filename: "{uninstallexe}"
 Filename: "{app}\GameTranslate.exe"; Description: "Launch GameTranslate"; Flags: postinstall nowait skipifsilent
 
 [Code]
+function EscapeJson(Value: String): String;
+begin
+  Result := Value;
+  StringChangeEx(Result, '\\', '\\\\', True);
+  StringChangeEx(Result, '"', '\\"', True);
+  StringChangeEx(Result, #13, '\\r', True);
+  StringChangeEx(Result, #10, '\\n', True);
+end;
+
 var
   KeyPage: TInputQueryWizardPage;
 
 procedure InitializeWizard;
 begin
   KeyPage := CreateInputQueryPage(wpSelectDir, 'Translation service',
-    'DeepSeek API key', 'Enter your DeepSeek API key. You can also change it later inside the app.');
+    'Gemini API key', 'Enter your Gemini API key. You can also change it later inside the app.');
   KeyPage.Add('API key:', False);
 end;
 
@@ -45,7 +54,9 @@ begin
     Dir := ExpandConstant('{userappdata}\GameTranslate');
     Cfg := Dir + '\config.json';
     ForceDirectories(Dir);
-    if (Trim(KeyPage.Values[0]) <> '') and (not FileExists(Cfg)) then
-      SaveStringToFile(Cfg, '{"api_key": "' + Trim(KeyPage.Values[0]) + '"}', False);
+    if Trim(KeyPage.Values[0]) <> '' then
+      SaveStringToFile(Cfg,
+        '{"gemini_api_key":"' + EscapeJson(Trim(KeyPage.Values[0])) + '","model":"sherpa"}',
+        False);
   end;
 end;
