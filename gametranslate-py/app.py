@@ -21,8 +21,8 @@ CFG_PATH = DATA / "config.json"
 LOG_PATH = DATA / "log_py.txt"
 
 DEFAULTS = {
-    "api_key": "",
-    "model": "tiny.en",
+    "gemini_api_key": "",
+    "model": "sherpa",
     "threads": 4,
     "vad_threshold": 0.01,
     "silence_ms": 250,
@@ -42,11 +42,10 @@ def load_cfg():
     cfg = dict(DEFAULTS)
     try:
         stored = json.loads(CFG_PATH.read_text(encoding="utf-8"))
-        for k in ("api_key", "model"):
-            if k in stored:
-                cfg[k] = stored[k]
-        if cfg["model"] not in ("tiny.en", "base.en", "tiny", "vosk"):
-            cfg["model"] = "tiny.en"
+        cfg["gemini_api_key"] = stored.get("gemini_api_key", stored.get("api_key", ""))
+        cfg["model"] = stored.get("model", "sherpa")
+        if cfg["model"] not in ("sherpa", "tiny.en", "base.en", "tiny", "vosk"):
+            cfg["model"] = "sherpa"
         adv = stored.get("advanced", {})
         cfg.update(adv)
         cfg["_advanced"] = adv
@@ -56,7 +55,7 @@ def load_cfg():
 
 
 def save_cfg(cfg):
-    data = {"api_key": cfg["api_key"], "model": cfg["model"]}
+    data = {"gemini_api_key": cfg["gemini_api_key"], "model": cfg["model"]}
     if cfg.get("_advanced"):
         data["advanced"] = cfg["_advanced"]
     try:
@@ -102,130 +101,68 @@ def foreground_exe():
         return ""
 
 
-# ---------------- الترجمة (DeepSeek) مع اتصال دائم وبث تدريجي ----------------
+# ---------------- الترجمة (Gemini Flash-Lite) ----------------
 class Translator:
     def __init__(self):
         self.cache = {}
         self.last = ""
-        self.conn = None
-
-    def _conn(self):
-        if self.conn is None:
-            self.conn = http.client.HTTPSConnection("api.deepseek.com", timeout=15)
-        return self.conn
+        self.client = None
+        self.key = ""
 
     def translate(self, key, game, terms, text, on_partial=None):
         ck = game + "|" + text
         if ck in self.cache:
             return self.cache[ck]
         if not key:
-            raise RuntimeError("اكتب مفتاح API أولاً")
+            raise RuntimeError("أدخل مفتاح Gemini API أولاً")
+
+        from google import genai
+        from google.genai import types
+
+        if self.client is None or self.key != key:
+            self.client = genai.Client(api_key=key)
+            self.key = key
 
         low = text.lower()
         rel = [f"{k}={v}" for k, v in terms.items() if k.lower() in low]
         system = (
-            "ترجم الجملة التالية من حوار لعبة إلى عربية طبيعية ومختصرة، لا تترجم حرفياً. "
-            f"اللعبة: {game}. "
-            + ("التزم بهذه المصطلحات: " + "، ".join(rel) + ". " if rel else "")
-            + ("السياق السابق: " + self.last + ". " if self.last else "")
-            + "حافظ على المعنى والنبرة. لا تضف شرحاً. أجب بالترجمة فقط."
+            "Translate this video-game dialogue into concise, natural Arabic. "
+            "Do not translate literally. Preserve the speaker's tone, intent, and meaning. "
+            f"Game: {game}. "
+            + ("Use these game terms consistently: " + ", ".join(rel) + ". " if rel else "")
+            + ("Previous dialogue for context: " + self.last + ". " if self.last else "")
+            + "Do not add explanations or information. Return only the Arabic translation."
         )
-        body = json.dumps({
-            "model": "deepseek-flash",
-            "thinking": {"type": "disabled"},
-            "max_tokens": 96,
-            "temperature": 0.2,
-            "stream": True,
-            "messages": [
-                {"role": "system", "content": system},
-                {"role": "user", "content": text},
-            ],
-        })
-        headers = {
-            "Content-Type": "application/json",
-            "Authorization": "Bearer " + key,
-            "Accept": "text/event-stream",
-        }
 
-        for attempt in (1, 2):
-            out = ""
-            received_done = False
-            try:
-                c = self._conn()
-                c.request("POST", "/chat/completions", body, headers)
-                resp = c.getresponse()
+        out = ""
+        try:
+            stream = self.client.models.generate_content_stream(
+                model="gemini-3.5-flash-lite",
+                contents=text,
+                config=types.GenerateContentConfig(
+                    system_instruction=system,
+                    temperature=0.2,
+                    max_output_tokens=128,
+                ),
+            )
+            for chunk in stream:
+                piece = getattr(chunk, "text", None) or ""
+                if piece:
+                    out += piece
+                    if on_partial:
+                        on_partial(out)
+        except Exception as e:
+            raise RuntimeError(f"Gemini API: {str(e)[:600]}") from e
 
-                if resp.status != 200:
-                    raw_error = resp.read().decode("utf-8", "replace")
-                    self.conn = None
-                    try:
-                        error_data = json.loads(raw_error)
-                        error_obj = error_data.get("error", {})
-                        detail = error_obj.get("message") if isinstance(error_obj, dict) else error_obj
-                        detail = detail or error_data.get("message") or raw_error
-                    except Exception:
-                        detail = raw_error
-                    detail = str(detail).strip()[:700] or "استجابة فارغة من الخادم"
-                    raise RuntimeError(f"DeepSeek HTTP {resp.status}: {detail}")
-
-                for raw_line in resp:
-                    line = raw_line.decode("utf-8", "replace").strip()
-                    if not line.startswith("data:"):
-                        continue
-                    data = line[5:].strip()
-                    if data == "[DONE]":
-                        received_done = True
-                        break
-                    if not data:
-                        continue
-                    try:
-                        event = json.loads(data)
-                    except json.JSONDecodeError:
-                        continue
-
-                    if event.get("error"):
-                        detail = event["error"]
-                        if isinstance(detail, dict):
-                            detail = detail.get("message", detail)
-                        raise RuntimeError(f"DeepSeek stream error: {str(detail)[:500]}")
-
-                    choices = event.get("choices") or []
-                    if not choices:
-                        continue
-                    delta = choices[0].get("delta") or {}
-                    piece = delta.get("content") or ""
-                    if piece:
-                        out += piece
-                        if on_partial:
-                            on_partial(out)
-
-                if not received_done:
-                    raise RuntimeError("انقطع اتصال الترجمة قبل اكتمال الرد")
-                try:
-                    resp.read()
-                except Exception:
-                    self.conn = None
-
-                out = out.strip()
-                if not out:
-                    raise RuntimeError("DeepSeek أعاد رداً فارغاً")
-                self.cache[ck] = out
-                if len(self.cache) > 300:
-                    self.cache.clear()
-                    self.cache[ck] = out
-                self.last = text
-                return out
-
-            except RuntimeError:
-                self.conn = None
-                raise
-            except (http.client.HTTPException, OSError, TimeoutError) as e:
-                self.conn = None
-                if attempt == 2:
-                    raise RuntimeError(f"فشل الاتصال بـ DeepSeek بعد محاولتين: {e}")
-                time.sleep(0.15)
-
-        raise RuntimeError("فشلت الترجمة لسبب غير معروف")
+        out = out.strip()
+        if not out:
+            raise RuntimeError("Gemini أعاد ترجمة فارغة")
+        self.cache[ck] = out
+        if len(self.cache) > 300:
+            self.cache.clear()
+            self.cache[ck] = out
+        self.last = text
+        return out
 
 # ---------------- كشف الكلام ----------------
 class Segmenter:
@@ -373,7 +310,7 @@ class Engine:
                     self.ui_q.put(("sub", x, show))
 
                 try:
-                    ar = tr.translate(cfg["api_key"], game, terms, text, part)
+                    ar = tr.translate(cfg["gemini_api_key"], game, terms, text, part)
                     tr_s = time.time() - t1
                     log(f"tr {tr_s:.1f}s (first {first[0] or 0:.1f}s): {ar}")
                     self.status(f"شغّال ✓ | آخر جملة: التعرف {asr_s:.1f}ث + الترجمة {tr_s:.1f}ث")
@@ -414,10 +351,6 @@ class Engine:
             tq = queue.Queue()
             tr = Translator()
 
-            try:
-                tr._conn().connect()
-            except Exception as e:
-                log(f"pre-connect failed: {e}")
 
             self._translator_thread(cfg, ev, tq, tr)
             cap = Capture(q)
@@ -478,13 +411,112 @@ class Engine:
             log("worker ended")
 
 
+    def _run_sherpa(self, cfg, ev):
+        cap = None
+        try:
+            self.status("جاري تحميل Sherpa-ONNX...")
+            import sherpa_onnx
+            from huggingface_hub import snapshot_download
+
+            model_dir = DATA / "models" / "sherpa-zipformer-en"
+            model_dir.mkdir(parents=True, exist_ok=True)
+            if not list(model_dir.glob("encoder*.int8.onnx")):
+                self.status("أول تشغيل: تنزيل نموذج التعرف (حوالي 70MB)...")
+                snapshot_download(
+                    repo_id="csukuangfj/sherpa-onnx-streaming-zipformer-en-2023-06-26",
+                    local_dir=str(model_dir),
+                    allow_patterns=["*.int8.onnx", "tokens.txt"],
+                )
+
+            encoder = next(iter(model_dir.glob("encoder*.int8.onnx")), None)
+            decoder = next(iter(model_dir.glob("decoder*.int8.onnx")), None)
+            joiner = next(iter(model_dir.glob("joiner*.int8.onnx")), None)
+            tokens = model_dir / "tokens.txt"
+            if not all((encoder, decoder, joiner, tokens.exists())):
+                raise RuntimeError("ملفات نموذج Sherpa غير مكتملة؛ احذف مجلد models/sherpa-zipformer-en وأعد التشغيل")
+
+            threads = max(1, min(int(cfg.get("threads", 4)), os.cpu_count() or 4))
+            recognizer = sherpa_onnx.OnlineRecognizer.from_transducer(
+                tokens=str(tokens),
+                encoder=str(encoder),
+                decoder=str(decoder),
+                joiner=str(joiner),
+                num_threads=threads,
+                sample_rate=16000,
+                enable_endpoint_detection=True,
+                rule1_min_trailing_silence=0.9,
+                rule2_min_trailing_silence=0.55,
+                rule3_min_utterance_length=20.0,
+                decoding_method="greedy_search",
+                provider="cpu",
+            )
+            stream = recognizer.create_stream()
+            log("sherpa zipformer loaded")
+
+            q = queue.Queue()
+            tq = queue.Queue()
+            tr = Translator()
+            self._translator_thread(cfg, ev, tq, tr)
+            cap = Capture(q)
+            cap.start()
+            self.status("شغّال ✓ (Sherpa Streaming) - شغّل اللعبة")
+            self.ui_q.put(("sub", "المترجم جاهز ✓", 3))
+
+            def emit(text):
+                text = (text or "").strip()
+                if len(text) < 3 or is_junk(text):
+                    return
+                log(f"sherpa: {text}")
+                game, terms = self.glossary.for_exe(foreground_exe())
+                while tq.qsize() > 2:
+                    try:
+                        tq.get_nowait()
+                    except queue.Empty:
+                        break
+                tq.put((text, game, terms, 0.0))
+
+            while not ev.is_set():
+                try:
+                    chunk = q.get(timeout=0.1)
+                except queue.Empty:
+                    continue
+                if q.qsize() > 400:
+                    log("audio backlog dropped")
+                    while not q.empty():
+                        try:
+                            q.get_nowait()
+                        except queue.Empty:
+                            break
+                    stream = recognizer.create_stream()
+                    continue
+
+                stream.accept_waveform(16000, chunk)
+                while recognizer.is_ready(stream):
+                    recognizer.decode_stream(stream)
+                if recognizer.is_endpoint(stream):
+                    result = recognizer.get_result(stream)
+                    emit(result.text)
+                    recognizer.reset(stream)
+
+        except Exception as e:
+            log("SHERPA ERROR: " + traceback.format_exc())
+            self.status(f"خطأ Sherpa: {e}")
+            self.ui_q.put(("stopped",))
+        finally:
+            if cap:
+                cap.stop()
+            log("sherpa worker ended")
+
+
     def _run(self, cfg, ev):
         cap = None
         try:
-            if not cfg["api_key"]:
-                self.status("اكتب مفتاح DeepSeek API أولاً")
+            if not cfg["gemini_api_key"]:
+                self.status("أدخل مفتاح Gemini API أولاً")
                 self.ui_q.put(("stopped",))
                 return
+            if cfg["model"] == "sherpa":
+                return self._run_sherpa(cfg, ev)
             if cfg["model"] == "vosk":
                 return self._run_vosk(cfg, ev)
             self.status("جاري تحميل الموديل...")
@@ -502,10 +534,6 @@ class Engine:
             q = queue.Queue()
             tq = queue.Queue()
             tr = Translator()
-            try:
-                tr._conn().connect()  # نفتح الاتصال مسبقاً
-            except Exception as e:
-                log(f"pre-connect failed: {e}")
             show = cfg["show_seconds"]
 
             self._translator_thread(cfg, ev, tq, tr)
@@ -599,16 +627,16 @@ class App:
         r.resizable(False, False)
         f = ("Segoe UI", 11)
 
-        tk.Label(r, text=":مفتاح DeepSeek API", font=f, anchor="e").pack(fill="x", padx=20, pady=(15, 2))
-        self.key_var = tk.StringVar(value=self.cfg["api_key"])
+        tk.Label(r, text=":مفتاح Gemini API", font=f, anchor="e").pack(fill="x", padx=20, pady=(15, 2))
+        self.key_var = tk.StringVar(value=self.cfg["gemini_api_key"])
         tk.Entry(r, textvariable=self.key_var, show="*", font=f).pack(fill="x", padx=20)
 
         tk.Label(r, text=":الموديل", font=f, anchor="e").pack(fill="x", padx=20, pady=(10, 0))
         self.model_var = tk.StringVar(value=self.cfg["model"])
-        for txt, val in (("سريع - إنجليزي فقط (tiny.en)", "tiny.en"),
-                         ("أدق - إنجليزي فقط (base.en)", "base.en"),
-                         ("أي لغة (tiny)", "tiny"),
-                         ("لحظي - أسرع بكثير بدقة أقل (Vosk)", "vosk")):
+        for txt, val in (("Streaming - Sherpa Zipformer (موصى به)", "sherpa"),
+                         ("Whisper tiny.en (احتياطي)", "tiny.en"),
+                         ("Whisper base.en (أدق)", "base.en"),
+                         ("Vosk (قديم)", "vosk")):
             tk.Radiobutton(r, text=txt, variable=self.model_var, value=val, font=f, anchor="e").pack(fill="x", padx=20)
 
         self.btn = tk.Button(r, text="تشغيل الترجمة", font=("Segoe UI", 13, "bold"), command=self.toggle, height=2)
@@ -641,7 +669,7 @@ class App:
             self.engine.stop()
             self.set_stopped("متوقف")
         else:
-            self.cfg["api_key"] = self.key_var.get().strip()
+            self.cfg["gemini_api_key"] = self.key_var.get().strip()
             self.cfg["model"] = self.model_var.get()
             save_cfg(self.cfg)
             self.running = True
