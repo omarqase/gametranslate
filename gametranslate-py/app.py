@@ -22,7 +22,7 @@ LOG_PATH = DATA / "log_py.txt"
 
 DEFAULTS = {
     "api_key": "",
-    "model": "tiny",
+    "model": "tiny.en",
     "threads": 4,
     "vad_threshold": 0.01,
     "silence_ms": 250,
@@ -45,6 +45,8 @@ def load_cfg():
         for k in ("api_key", "model"):
             if k in stored:
                 cfg[k] = stored[k]
+        if cfg["model"] not in ("tiny.en", "base.en", "tiny"):
+            cfg["model"] = "tiny.en"
         adv = stored.get("advanced", {})
         cfg.update(adv)
         cfg["_advanced"] = adv
@@ -129,7 +131,7 @@ class Translator:
         )
         body = json.dumps({
             "model": "deepseek-chat",
-            "max_tokens": 200,
+            "max_tokens": 120,
             "temperature": 0.3,
             "stream": True,
             "messages": [
@@ -327,10 +329,19 @@ class Engine:
             log(f"loading model {mdir}")
             model = WhisperModel(str(mdir), device="cpu", compute_type="int8", cpu_threads=int(cfg["threads"]))
             log("model loaded")
+            is_en = cfg["model"].endswith(".en")
+            self.status("جاري تسخين الموديل...")
+            list(model.transcribe(np.zeros(16000, np.float32), language="en" if is_en else None,
+                                  beam_size=1, without_timestamps=True)[0])
+            log("warm-up done")
 
             q = queue.Queue()
             tq = queue.Queue()
             tr = Translator()
+            try:
+                tr._conn().connect()  # نفتح الاتصال مسبقاً
+            except Exception as e:
+                log(f"pre-connect failed: {e}")
             show = cfg["show_seconds"]
 
             def tr_worker():
@@ -367,7 +378,7 @@ class Engine:
             self.ui_q.put(("sub", "المترجم جاهز ✓", 3))
 
             chunks, peak, last = 0, 0.0, time.time()
-            lang, since = None, 0
+            lang, since = ('en' if is_en else None), 0
             while not ev.is_set():
                 if time.time() - last >= 10:
                     log(f"audio: chunks={chunks} peak={peak:.4f}")
@@ -393,17 +404,17 @@ class Engine:
                     )
                     text = " ".join(s.text.strip() for s in segs if s.no_speech_prob < 0.6).strip()
                     # نثبّت اللغة بعد أول كشف واثق لتوفير وقت، ونعيد الكشف كل 10 جمل
-                    if lang is None and info.language_probability > 0.7:
-                        lang, since = info.language, 0
-                    else:
-                        since += 1
-                        if since >= 10:
-                            lang = None
+                    if not is_en:
+                        if lang is None and info.language_probability > 0.7:
+                            lang, since = info.language, 0
+                        else:
+                            since += 1
+                            if since >= 10:
+                                lang = None
                     asr_s = time.time() - t0
                     log(f"asr {asr_s:.1f}s ({len(utt) / 16000:.1f}s audio, {info.language}): {text}")
                     if not text or is_junk(text):
                         continue
-                    self.ui_q.put(("sub", text, show))  # نعرض الأصل فوراً لحد ما توصل الترجمة
                     game, terms = self.glossary.for_exe(foreground_exe())
                     while tq.qsize() > 2:
                         tq.get_nowait()
@@ -445,7 +456,7 @@ class App:
 
         r = self.root = tk.Tk()
         r.title("GameTranslate - مترجم الألعاب")
-        r.geometry("440x330")
+        r.geometry("440x390")
         r.resizable(False, False)
         f = ("Segoe UI", 11)
 
@@ -455,10 +466,10 @@ class App:
 
         tk.Label(r, text=":الموديل", font=f, anchor="e").pack(fill="x", padx=20, pady=(10, 0))
         self.model_var = tk.StringVar(value=self.cfg["model"])
-        row = tk.Frame(r)
-        row.pack(fill="x", padx=20)
-        tk.Radiobutton(row, text="أدق (base)", variable=self.model_var, value="base", font=f).pack(side="right")
-        tk.Radiobutton(row, text="سريع (tiny)", variable=self.model_var, value="tiny", font=f).pack(side="right")
+        for txt, val in (("سريع - إنجليزي فقط (tiny.en)", "tiny.en"),
+                         ("أدق - إنجليزي فقط (base.en)", "base.en"),
+                         ("أي لغة (tiny)", "tiny")):
+            tk.Radiobutton(r, text=txt, variable=self.model_var, value=val, font=f, anchor="e").pack(fill="x", padx=20)
 
         self.btn = tk.Button(r, text="تشغيل الترجمة", font=("Segoe UI", 13, "bold"), command=self.toggle, height=2)
         self.btn.pack(fill="x", padx=20, pady=12)
