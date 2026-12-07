@@ -6,5 +6,3 @@ huggingface_hub
 vosk
 google-genai
 sherpa-onnx
-google-genai
-sherpa-onnx
