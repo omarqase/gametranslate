@@ -1,0 +1,38 @@
+{
+  "general": {
+    "checkpoint": "نقطة الحفظ",
+    "respawn": "إعادة الظهور",
+    "cooldown": "فترة التهدئة",
+    "loot": "الغنائم",
+    "boss": "الزعيم",
+    "aggro": "جذب انتباه الأعداء",
+    "nerf": "إضعاف",
+    "buff": "تعزيز",
+    "headshot": "طلقة في الرأس",
+    "objective": "الهدف",
+    "quest": "مهمة",
+    "NPC": "شخصية غير لاعبة",
+    "HP": "الصحة",
+    "mana": "المانا",
+    "ultimate": "القدرة القصوى",
+    "reload": "إعادة التعبئة",
+    "cover": "غطاء",
+    "squad": "الفريق",
+    "extraction": "الانسحاب",
+    "save point": "نقطة الحفظ"
+  },
+  "games": {
+    "valorant": {
+      "exe": ["valorant-win64-shipping.exe"],
+      "terms": { "spike": "القنبلة", "rotate": "غيّر الموقع", "eco": "جولة توفير", "site": "الموقع", "plant": "زرع القنبلة", "defuse": "فك القنبلة" }
+    },
+    "csgo": {
+      "exe": ["cs2.exe", "csgo.exe"],
+      "terms": { "bomb": "القنبلة", "rush": "اندفاع", "eco": "جولة توفير", "flash": "قنبلة وميضية", "smoke": "قنبلة دخانية" }
+    },
+    "fortnite": {
+      "exe": ["fortniteclient-win64-shipping.exe"],
+      "terms": { "storm": "العاصفة", "drop": "الهبوط", "build": "البناء" }
+    }
+  }
+}

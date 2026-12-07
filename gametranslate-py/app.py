@@ -1,0 +1,470 @@
+# GameTranslate (Python) - ترجمة صوت النظام إلى عربي واقعي مع واجهة بسيطة
+import os
+import sys
+import json
+import time
+import queue
+import ctypes
+import threading
+import traceback
+import urllib.request
+import urllib.error
+from pathlib import Path
+
+import numpy as np
+import tkinter as tk
+
+FROZEN = getattr(sys, "frozen", False)
+BASE = Path(sys.executable).parent if FROZEN else Path(__file__).resolve().parent
+DATA = Path(os.environ.get("APPDATA", str(BASE))) / "GameTranslate"
+DATA.mkdir(parents=True, exist_ok=True)
+CFG_PATH = DATA / "config.json"
+LOG_PATH = DATA / "log_py.txt"
+
+DEFAULTS = {
+    "api_key": "",
+    "model": "tiny",
+    "threads": 4,
+    "vad_threshold": 0.01,
+    "silence_ms": 500,
+    "show_seconds": 6,
+}
+
+
+def log(msg):
+    try:
+        with open(LOG_PATH, "a", encoding="utf-8") as f:
+            f.write(time.strftime("%H:%M:%S ") + str(msg) + "\n")
+    except Exception:
+        pass
+
+
+def load_cfg():
+    cfg = dict(DEFAULTS)
+    try:
+        cfg.update(json.loads(CFG_PATH.read_text(encoding="utf-8")))
+    except Exception:
+        pass
+    return cfg
+
+
+def save_cfg(cfg):
+    try:
+        CFG_PATH.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+    except Exception as e:
+        log(f"save_cfg failed: {e}")
+
+
+# ---------------- القاموس واكتشاف اللعبة ----------------
+class Glossary:
+    def __init__(self):
+        data = None
+        for p in (DATA / "glossary.json", BASE / "glossary.json"):
+            try:
+                data = json.loads(p.read_text(encoding="utf-8"))
+                break
+            except Exception:
+                continue
+        data = data or {"general": {}, "games": {}}
+        self.general = data.get("general", {})
+        self.games = data.get("games", {})
+
+    def for_exe(self, exe):
+        exe = (exe or "").lower()
+        name = "غير معروفة"
+        terms = dict(self.general)
+        for g, info in self.games.items():
+            if exe in [e.lower() for e in info.get("exe", [])]:
+                name = g
+                terms.update(info.get("terms", {}))
+        return name, terms
+
+
+def foreground_exe():
+    try:
+        import psutil
+        u = ctypes.windll.user32
+        hwnd = u.GetForegroundWindow()
+        pid = ctypes.c_ulong(0)
+        u.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        return psutil.Process(pid.value).name()
+    except Exception:
+        return ""
+
+
+# ---------------- الترجمة (DeepSeek) ----------------
+class Translator:
+    def __init__(self):
+        self.cache = {}
+        self.hist = []
+
+    def translate(self, key, game, terms, text):
+        ck = game + "|" + text
+        if ck in self.cache:
+            return self.cache[ck]
+        if not key:
+            raise RuntimeError("اكتب مفتاح API أولاً")
+        glossary = "\n".join(f"- {k} = {v}" for k, v in terms.items())
+        system = (
+            "أنت مترجم محترف لحوارات ألعاب الفيديو والمقاطع. ستستلم جملة منطوقة (اللغة قد تكون أي لغة) "
+            "وترجمها إلى العربية الطبيعية الواقعية كما يقولها لاعب أو شخصية، وليس ترجمة حرفية. "
+            "انتبه لسياق الألعاب: checkpoint تعني نقطة حفظ وليست حاجز أمني، وهكذا لباقي المصطلحات. "
+            f"اللعبة الحالية: {game}.\nقاموس المصطلحات (التزم به):\n{glossary}\n"
+            "الجمل السابقة للسياق:\n" + "\n".join(self.hist) +
+            "\nأجب بالترجمة العربية فقط، بدون شرح أو علامات اقتباس."
+        )
+        body = json.dumps({
+            "model": "deepseek-chat",
+            "max_tokens": 300,
+            "temperature": 0.3,
+            "stream": False,
+            "messages": [
+                {"role": "system", "content": system},
+                {"role": "user", "content": text},
+            ],
+        }).encode("utf-8")
+        req = urllib.request.Request(
+            "https://api.deepseek.com/chat/completions",
+            data=body,
+            headers={"Content-Type": "application/json", "Authorization": "Bearer " + key},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=15) as r:
+                data = json.loads(r.read().decode("utf-8"))
+        except urllib.error.HTTPError as e:
+            raise RuntimeError(f"DeepSeek خطأ {e.code}: {e.read().decode('utf-8', 'ignore')[:120]}")
+        out = data["choices"][0]["message"]["content"].strip()
+        self.cache[ck] = out
+        self.hist.append(text)
+        self.hist = self.hist[-3:]
+        return out
+
+
+# ---------------- كشف الكلام ----------------
+class Segmenter:
+    FRAME = 480          # 30ms @16k
+    PRE = 3200           # 200ms
+    MIN = 6400           # 400ms
+    MAXLEN = 16000 * 10  # 10s
+
+    def __init__(self, thr, sil_ms):
+        self.thr = thr
+        self.end = 16 * sil_ms
+        self.pending = np.zeros(0, np.float32)
+        self.pre = np.zeros(0, np.float32)
+        self.speech = []
+        self.n = 0
+        self.in_sp = False
+        self.sil = 0
+
+    def push(self, x):
+        out = []
+        self.pending = np.concatenate([self.pending, x])
+        nf = len(self.pending) // self.FRAME
+        for i in range(nf):
+            fr = self.pending[i * self.FRAME:(i + 1) * self.FRAME]
+            voiced = float(np.sqrt(np.mean(fr * fr))) > self.thr
+            if not self.in_sp:
+                if voiced:
+                    self.in_sp = True
+                    self.speech = [self.pre, fr]
+                    self.n = len(self.pre) + len(fr)
+                    self.sil = 0
+                else:
+                    self.pre = np.concatenate([self.pre, fr])[-self.PRE:]
+            else:
+                self.speech.append(fr)
+                self.n += len(fr)
+                self.sil = 0 if voiced else self.sil + len(fr)
+                if self.sil >= self.end or self.n >= self.MAXLEN:
+                    if self.n - self.sil >= self.MIN:
+                        out.append(np.concatenate(self.speech))
+                    self.speech = []
+                    self.n = 0
+                    self.in_sp = False
+                    self.sil = 0
+                    self.pre = np.zeros(0, np.float32)
+        self.pending = self.pending[nf * self.FRAME:]
+        return out
+
+
+# ---------------- التقاط صوت النظام (WASAPI loopback) ----------------
+class Capture:
+    def __init__(self, q):
+        self.q = q
+        self.p = None
+        self.stream = None
+
+    def start(self):
+        import pyaudiowpatch as pyaudio
+        self.pa = pyaudio
+        self.p = pyaudio.PyAudio()
+        dev = self.p.get_default_wasapi_loopback()
+        self.ch = int(dev["maxInputChannels"])
+        self.sr = int(dev["defaultSampleRate"])
+        log(f"device: {dev['name']} sr={self.sr} ch={self.ch}")
+        self.stream = self.p.open(
+            format=pyaudio.paInt16,
+            channels=self.ch,
+            rate=self.sr,
+            frames_per_buffer=2048,
+            input=True,
+            input_device_index=dev["index"],
+            stream_callback=self._cb,
+        )
+
+    def _cb(self, in_data, frame_count, time_info, status):
+        a = np.frombuffer(in_data, dtype=np.int16).astype(np.float32) / 32768.0
+        if self.ch > 1:
+            a = a[: len(a) // self.ch * self.ch].reshape(-1, self.ch).mean(axis=1)
+        if self.sr != 16000:
+            if self.sr % 16000 == 0:
+                k = self.sr // 16000
+                a = a[: len(a) // k * k].reshape(-1, k).mean(axis=1)
+            else:
+                n_out = int(len(a) * 16000 / self.sr)
+                if n_out > 0:
+                    a = np.interp(np.linspace(0, len(a) - 1, n_out), np.arange(len(a)), a)
+        self.q.put(a.astype(np.float32))
+        return (None, self.pa.paContinue)
+
+    def stop(self):
+        try:
+            if self.stream:
+                self.stream.stop_stream()
+                self.stream.close()
+            if self.p:
+                self.p.terminate()
+        except Exception as e:
+            log(f"capture stop: {e}")
+
+
+JUNK = {"you", "thanks for watching", "thank you for watching", "subscribe", "thank you"}
+
+
+def is_junk(t):
+    t = t.strip()
+    if len(t) < 2:
+        return True
+    if (t.startswith("[") and t.endswith("]")) or (t.startswith("(") and t.endswith(")")):
+        return True
+    return t.lower().strip(" .!?,") in JUNK
+
+
+# ---------------- المحرك ----------------
+class Engine:
+    def __init__(self, ui_q):
+        self.ui_q = ui_q
+        self.stop_ev = threading.Event()
+        self.glossary = Glossary()
+
+    def status(self, s):
+        self.ui_q.put(("status", s))
+
+    def start(self, cfg):
+        self.stop_ev = threading.Event()
+        threading.Thread(target=self._run, args=(cfg, self.stop_ev), daemon=True).start()
+
+    def stop(self):
+        self.stop_ev.set()
+
+    def _run(self, cfg, ev):
+        cap = None
+        try:
+            if not cfg["api_key"]:
+                self.status("اكتب مفتاح DeepSeek API أولاً")
+                self.ui_q.put(("stopped",))
+                return
+            self.status("جاري تحميل الموديل...")
+            from faster_whisper import WhisperModel
+            mdir = BASE / "models" / cfg["model"]
+            log(f"loading model {mdir}")
+            model = WhisperModel(str(mdir), device="cpu", compute_type="int8", cpu_threads=int(cfg["threads"]))
+            log("model loaded")
+
+            q = queue.Queue()
+            cap = Capture(q)
+            cap.start()
+            seg = Segmenter(cfg["vad_threshold"], cfg["silence_ms"])
+            tr = Translator()
+            self.status("شغّال ✓ - شغّل الفيديو أو اللعبة وراح تظهر الترجمة أسفل الشاشة")
+            self.ui_q.put(("sub", "المترجم جاهز ✓", 3))
+
+            chunks, peak, last = 0, 0.0, time.time()
+            while not ev.is_set():
+                if time.time() - last >= 10:
+                    log(f"audio: chunks={chunks} peak={peak:.4f}")
+                    peak, last = 0.0, time.time()
+                try:
+                    chunk = q.get(timeout=0.2)
+                except queue.Empty:
+                    continue
+                if q.qsize() > 400:  # الجهاز متأخر: نتجاهل المتراكم
+                    log("backlog dropped")
+                    while not q.empty():
+                        q.get_nowait()
+                    seg = Segmenter(cfg["vad_threshold"], cfg["silence_ms"])
+                    continue
+                chunks += 1
+                if len(chunk):
+                    peak = max(peak, float(np.max(np.abs(chunk))))
+                for utt in seg.push(chunk):
+                    t0 = time.time()
+                    segs, info = model.transcribe(
+                        utt, language=None, beam_size=1, best_of=1, temperature=0.0,
+                        condition_on_previous_text=False, vad_filter=False, without_timestamps=True,
+                    )
+                    text = " ".join(s.text.strip() for s in segs if s.no_speech_prob < 0.6).strip()
+                    log(f"asr {time.time() - t0:.1f}s ({len(utt) / 16000:.1f}s audio, {info.language}): {text}")
+                    if not text or is_junk(text):
+                        continue
+                    game, terms = self.glossary.for_exe(foreground_exe())
+                    try:
+                        ar = tr.translate(cfg["api_key"], game, terms, text)
+                        log(f"tr: {ar}")
+                        self.ui_q.put(("sub", ar, cfg["show_seconds"]))
+                    except Exception as e:
+                        log(f"translate error: {e}")
+                        self.status(f"تعذرت الترجمة: {e}")
+                        self.ui_q.put(("sub", "(تعذرت الترجمة) " + text, cfg["show_seconds"]))
+        except Exception as e:
+            log("ERROR: " + traceback.format_exc())
+            self.status(f"خطأ: {e}")
+            self.ui_q.put(("stopped",))
+        finally:
+            if cap:
+                cap.stop()
+            log("worker ended")
+
+
+# ---------------- الواجهة ----------------
+def make_clickthrough(win):
+    try:
+        u = ctypes.windll.user32
+        u.GetAncestor.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+        u.GetAncestor.restype = ctypes.c_void_p
+        u.GetWindowLongW.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        u.SetWindowLongW.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_long]
+        win.update_idletasks()
+        hwnd = u.GetAncestor(win.winfo_id(), 2)
+        style = u.GetWindowLongW(hwnd, -20)
+        u.SetWindowLongW(hwnd, -20, style | 0x80000 | 0x20 | 0x80 | 0x08000000)
+    except Exception as e:
+        log(f"clickthrough failed: {e}")
+
+
+class App:
+    def __init__(self):
+        self.cfg = load_cfg()
+        self.ui_q = queue.Queue()
+        self.engine = Engine(self.ui_q)
+        self.running = False
+        self.hide_at = 0.0
+        self.ct_done = False
+
+        r = self.root = tk.Tk()
+        r.title("GameTranslate - مترجم الألعاب")
+        r.geometry("440x330")
+        r.resizable(False, False)
+        f = ("Segoe UI", 11)
+
+        tk.Label(r, text=":مفتاح DeepSeek API", font=f, anchor="e").pack(fill="x", padx=20, pady=(15, 2))
+        self.key_var = tk.StringVar(value=self.cfg["api_key"])
+        tk.Entry(r, textvariable=self.key_var, show="*", font=f).pack(fill="x", padx=20)
+
+        tk.Label(r, text=":الموديل", font=f, anchor="e").pack(fill="x", padx=20, pady=(10, 0))
+        self.model_var = tk.StringVar(value=self.cfg["model"])
+        row = tk.Frame(r)
+        row.pack(fill="x", padx=20)
+        tk.Radiobutton(row, text="أدق (base)", variable=self.model_var, value="base", font=f).pack(side="right")
+        tk.Radiobutton(row, text="سريع (tiny)", variable=self.model_var, value="tiny", font=f).pack(side="right")
+
+        self.btn = tk.Button(r, text="تشغيل الترجمة", font=("Segoe UI", 13, "bold"), command=self.toggle, height=2)
+        self.btn.pack(fill="x", padx=20, pady=12)
+
+        self.status_var = tk.StringVar(value="الحالة: متوقف")
+        tk.Label(r, textvariable=self.status_var, font=f, wraplength=400, justify="right", anchor="e").pack(fill="x", padx=20)
+        tk.Label(r, text="نصيحة: شغّل اللعبة بوضع Borderless Windowed حتى تظهر الترجمة فوقها.",
+                 font=("Segoe UI", 9), wraplength=400, justify="right", anchor="e", fg="#555").pack(fill="x", padx=20, pady=(10, 0))
+
+        # نافذة الترجمة
+        o = self.overlay = tk.Toplevel(r)
+        o.overrideredirect(True)
+        o.attributes("-topmost", True)
+        o.attributes("-alpha", 0.85)
+        o.configure(bg="black")
+        sw, sh = r.winfo_screenwidth(), r.winfo_screenheight()
+        w, h = int(sw * 0.7), 150
+        o.geometry(f"{w}x{h}+{(sw - w) // 2}+{sh - h - 90}")
+        self.sub_label = tk.Label(o, text="", fg="white", bg="black", font=("Segoe UI", 24, "bold"),
+                                  wraplength=w - 40, justify="right", anchor="e")
+        self.sub_label.pack(fill="both", expand=True, padx=20, pady=8)
+        o.withdraw()
+
+        try:
+            import psutil
+            psutil.Process().nice(psutil.BELOW_NORMAL_PRIORITY_CLASS)
+        except Exception:
+            pass
+
+        r.protocol("WM_DELETE_WINDOW", self.close)
+        r.after(100, self.poll)
+
+    def toggle(self):
+        if self.running:
+            self.engine.stop()
+            self.set_stopped("متوقف")
+        else:
+            self.cfg["api_key"] = self.key_var.get().strip()
+            self.cfg["model"] = self.model_var.get()
+            save_cfg(self.cfg)
+            self.running = True
+            self.btn.config(text="إيقاف الترجمة")
+            self.engine.start(self.cfg)
+
+    def set_stopped(self, text):
+        self.running = False
+        self.btn.config(text="تشغيل الترجمة")
+        self.status_var.set("الحالة: " + text)
+
+    def poll(self):
+        try:
+            while True:
+                m = self.ui_q.get_nowait()
+                if m[0] == "status":
+                    self.status_var.set("الحالة: " + m[1])
+                elif m[0] == "stopped":
+                    self.running = False
+                    self.btn.config(text="تشغيل الترجمة")
+                elif m[0] == "sub":
+                    self.sub_label.config(text=m[1])
+                    self.overlay.deiconify()
+                    self.overlay.attributes("-topmost", True)
+                    self.overlay.lift()
+                    if not self.ct_done:
+                        make_clickthrough(self.overlay)
+                        self.ct_done = True
+                    self.hide_at = time.time() + float(m[2])
+        except queue.Empty:
+            pass
+        if self.hide_at and time.time() > self.hide_at:
+            self.overlay.withdraw()
+            self.hide_at = 0.0
+        self.root.after(100, self.poll)
+
+    def close(self):
+        self.engine.stop()
+        self.root.destroy()
+        os._exit(0)
+
+    def run(self):
+        log("app started")
+        self.root.mainloop()
+
+
+if __name__ == "__main__":
+    try:
+        App().run()
+    except Exception:
+        log("FATAL: " + traceback.format_exc())
+        raise

@@ -1,0 +1,5 @@
+faster-whisper
+PyAudioWPatch
+numpy
+psutil
+huggingface_hub
