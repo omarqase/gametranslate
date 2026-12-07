@@ -4,3 +4,5 @@ numpy
 psutil
 huggingface_hub
 vosk
+google-genai
+sherpa-onnx
