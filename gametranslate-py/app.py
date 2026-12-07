@@ -7,8 +7,7 @@ import queue
 import ctypes
 import threading
 import traceback
-import urllib.request
-import urllib.error
+import http.client
 from pathlib import Path
 
 import numpy as np
@@ -26,7 +25,7 @@ DEFAULTS = {
     "model": "tiny",
     "threads": 4,
     "vad_threshold": 0.01,
-    "silence_ms": 500,
+    "silence_ms": 350,
     "show_seconds": 6,
 }
 
@@ -42,15 +41,24 @@ def log(msg):
 def load_cfg():
     cfg = dict(DEFAULTS)
     try:
-        cfg.update(json.loads(CFG_PATH.read_text(encoding="utf-8")))
+        stored = json.loads(CFG_PATH.read_text(encoding="utf-8"))
+        for k in ("api_key", "model"):
+            if k in stored:
+                cfg[k] = stored[k]
+        adv = stored.get("advanced", {})
+        cfg.update(adv)
+        cfg["_advanced"] = adv
     except Exception:
         pass
     return cfg
 
 
 def save_cfg(cfg):
+    data = {"api_key": cfg["api_key"], "model": cfg["model"]}
+    if cfg.get("_advanced"):
+        data["advanced"] = cfg["_advanced"]
     try:
-        CFG_PATH.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+        CFG_PATH.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
     except Exception as e:
         log(f"save_cfg failed: {e}")
 
@@ -92,51 +100,89 @@ def foreground_exe():
         return ""
 
 
-# ---------------- الترجمة (DeepSeek) ----------------
+# ---------------- الترجمة (DeepSeek) مع اتصال دائم وبث تدريجي ----------------
 class Translator:
     def __init__(self):
         self.cache = {}
-        self.hist = []
+        self.last = ""
+        self.conn = None
 
-    def translate(self, key, game, terms, text):
+    def _conn(self):
+        if self.conn is None:
+            self.conn = http.client.HTTPSConnection("api.deepseek.com", timeout=20)
+        return self.conn
+
+    def translate(self, key, game, terms, text, on_partial=None):
         ck = game + "|" + text
         if ck in self.cache:
             return self.cache[ck]
         if not key:
             raise RuntimeError("اكتب مفتاح API أولاً")
-        glossary = "\n".join(f"- {k} = {v}" for k, v in terms.items())
+        low = text.lower()
+        rel = [f"{k}={v}" for k, v in terms.items() if k.lower() in low]
         system = (
-            "أنت مترجم محترف لحوارات ألعاب الفيديو والمقاطع. ستستلم جملة منطوقة (اللغة قد تكون أي لغة) "
-            "وترجمها إلى العربية الطبيعية الواقعية كما يقولها لاعب أو شخصية، وليس ترجمة حرفية. "
-            "انتبه لسياق الألعاب: checkpoint تعني نقطة حفظ وليست حاجز أمني، وهكذا لباقي المصطلحات. "
-            f"اللعبة الحالية: {game}.\nقاموس المصطلحات (التزم به):\n{glossary}\n"
-            "الجمل السابقة للسياق:\n" + "\n".join(self.hist) +
-            "\nأجب بالترجمة العربية فقط، بدون شرح أو علامات اقتباس."
+            "ترجم هذه الجملة المنطوقة من لعبة أو مقطع إلى العربية الطبيعية الواقعية كما يقولها الناس، وليس حرفياً. "
+            f"اللعبة: {game}. "
+            + ("مصطلحات يجب الالتزام بها: " + "، ".join(rel) + ". " if rel else "")
+            + ("الجملة السابقة للسياق: " + self.last + ". " if self.last else "")
+            + "أجب بالترجمة فقط."
         )
         body = json.dumps({
             "model": "deepseek-chat",
-            "max_tokens": 300,
+            "max_tokens": 200,
             "temperature": 0.3,
-            "stream": False,
+            "stream": True,
             "messages": [
                 {"role": "system", "content": system},
                 {"role": "user", "content": text},
             ],
-        }).encode("utf-8")
-        req = urllib.request.Request(
-            "https://api.deepseek.com/chat/completions",
-            data=body,
-            headers={"Content-Type": "application/json", "Authorization": "Bearer " + key},
-        )
-        try:
-            with urllib.request.urlopen(req, timeout=15) as r:
-                data = json.loads(r.read().decode("utf-8"))
-        except urllib.error.HTTPError as e:
-            raise RuntimeError(f"DeepSeek خطأ {e.code}: {e.read().decode('utf-8', 'ignore')[:120]}")
-        out = data["choices"][0]["message"]["content"].strip()
+        })
+        headers = {"Content-Type": "application/json", "Authorization": "Bearer " + key}
+        out = ""
+        for attempt in (1, 2):
+            try:
+                c = self._conn()
+                c.request("POST", "/chat/completions", body, headers)
+                resp = c.getresponse()
+                if resp.status != 200:
+                    err = resp.read().decode("utf-8", "ignore")[:150]
+                    self.conn = None
+                    raise RuntimeError(f"DeepSeek خطأ {resp.status}: {err}")
+                out = ""
+                while True:
+                    line = resp.readline()
+                    if not line:
+                        break
+                    line = line.decode("utf-8", "ignore").strip()
+                    if not line.startswith("data:"):
+                        continue
+                    d = line[5:].strip()
+                    if d == "[DONE]":
+                        break
+                    try:
+                        delta = json.loads(d)["choices"][0]["delta"].get("content") or ""
+                    except Exception:
+                        continue
+                    if delta:
+                        out += delta
+                        if on_partial:
+                            on_partial(out)
+                try:
+                    resp.read()
+                except Exception:
+                    self.conn = None
+                break
+            except RuntimeError:
+                raise
+            except (http.client.HTTPException, OSError) as e:
+                self.conn = None
+                if attempt == 2:
+                    raise RuntimeError(f"فشل الاتصال: {e}")
+        out = out.strip()
+        if not out:
+            raise RuntimeError("رد فارغ")
         self.cache[ck] = out
-        self.hist.append(text)
-        self.hist = self.hist[-3:]
+        self.last = text
         return out
 
 
@@ -145,7 +191,7 @@ class Segmenter:
     FRAME = 480          # 30ms @16k
     PRE = 3200           # 200ms
     MIN = 6400           # 400ms
-    MAXLEN = 16000 * 10  # 10s
+    MAXLEN = 16000 * 7   # 7s
 
     def __init__(self, thr, sil_ms):
         self.thr = thr
@@ -283,14 +329,43 @@ class Engine:
             log("model loaded")
 
             q = queue.Queue()
+            tq = queue.Queue()
+            tr = Translator()
+            show = cfg["show_seconds"]
+
+            def tr_worker():
+                while not ev.is_set():
+                    try:
+                        text, game, terms = tq.get(timeout=0.2)
+                    except queue.Empty:
+                        continue
+                    t1 = time.time()
+                    first = [None]
+
+                    def part(s):
+                        if first[0] is None:
+                            first[0] = time.time() - t1
+                        self.ui_q.put(("sub", s, show))
+
+                    try:
+                        ar = tr.translate(cfg["api_key"], game, terms, text, part)
+                        log(f"tr {time.time() - t1:.1f}s (first {first[0] or 0:.1f}s): {ar}")
+                        self.ui_q.put(("sub", ar, show))
+                    except Exception as e:
+                        log(f"translate error: {e}")
+                        self.status(f"تعذرت الترجمة: {e}")
+                        self.ui_q.put(("sub", "(تعذرت الترجمة) " + text, show))
+
+            threading.Thread(target=tr_worker, daemon=True).start()
+
             cap = Capture(q)
             cap.start()
             seg = Segmenter(cfg["vad_threshold"], cfg["silence_ms"])
-            tr = Translator()
             self.status("شغّال ✓ - شغّل الفيديو أو اللعبة وراح تظهر الترجمة أسفل الشاشة")
             self.ui_q.put(("sub", "المترجم جاهز ✓", 3))
 
             chunks, peak, last = 0, 0.0, time.time()
+            lang, since = None, 0
             while not ev.is_set():
                 if time.time() - last >= 10:
                     log(f"audio: chunks={chunks} peak={peak:.4f}")
@@ -299,7 +374,7 @@ class Engine:
                     chunk = q.get(timeout=0.2)
                 except queue.Empty:
                     continue
-                if q.qsize() > 400:  # الجهاز متأخر: نتجاهل المتراكم
+                if q.qsize() > 400:
                     log("backlog dropped")
                     while not q.empty():
                         q.get_nowait()
@@ -311,22 +386,25 @@ class Engine:
                 for utt in seg.push(chunk):
                     t0 = time.time()
                     segs, info = model.transcribe(
-                        utt, language=None, beam_size=1, best_of=1, temperature=0.0,
+                        utt, language=lang, beam_size=1, best_of=1, temperature=0.0,
                         condition_on_previous_text=False, vad_filter=False, without_timestamps=True,
                     )
                     text = " ".join(s.text.strip() for s in segs if s.no_speech_prob < 0.6).strip()
+                    # نثبّت اللغة بعد أول كشف واثق لتوفير وقت، ونعيد الكشف كل 10 جمل
+                    if lang is None and info.language_probability > 0.7:
+                        lang, since = info.language, 0
+                    else:
+                        since += 1
+                        if since >= 10:
+                            lang = None
                     log(f"asr {time.time() - t0:.1f}s ({len(utt) / 16000:.1f}s audio, {info.language}): {text}")
                     if not text or is_junk(text):
                         continue
+                    self.ui_q.put(("sub", text, show))  # نعرض الأصل فوراً لحد ما توصل الترجمة
                     game, terms = self.glossary.for_exe(foreground_exe())
-                    try:
-                        ar = tr.translate(cfg["api_key"], game, terms, text)
-                        log(f"tr: {ar}")
-                        self.ui_q.put(("sub", ar, cfg["show_seconds"]))
-                    except Exception as e:
-                        log(f"translate error: {e}")
-                        self.status(f"تعذرت الترجمة: {e}")
-                        self.ui_q.put(("sub", "(تعذرت الترجمة) " + text, cfg["show_seconds"]))
+                    while tq.qsize() > 2:
+                        tq.get_nowait()
+                    tq.put((text, game, terms))
         except Exception as e:
             log("ERROR: " + traceback.format_exc())
             self.status(f"خطأ: {e}")
