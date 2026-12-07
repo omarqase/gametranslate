@@ -141,7 +141,6 @@ class Translator:
                 contents=text,
                 config=types.GenerateContentConfig(
                     system_instruction=system,
-                    temperature=0.2,
                     max_output_tokens=128,
                 ),
             )
@@ -420,17 +419,22 @@ class Engine:
 
             model_dir = DATA / "models" / "sherpa-zipformer-en"
             model_dir.mkdir(parents=True, exist_ok=True)
-            if not list(model_dir.glob("encoder*.int8.onnx")):
+            if not (model_dir / "encoder-epoch-99-avg-1-chunk-16-left-128.int8.onnx").exists():
                 self.status("أول تشغيل: تنزيل نموذج التعرف (حوالي 70MB)...")
                 snapshot_download(
                     repo_id="csukuangfj/sherpa-onnx-streaming-zipformer-en-2023-06-26",
                     local_dir=str(model_dir),
-                    allow_patterns=["*.int8.onnx", "tokens.txt"],
+                    allow_patterns=[
+                        "encoder-epoch-99-avg-1-chunk-16-left-128.int8.onnx",
+                        "decoder-epoch-99-avg-1-chunk-16-left-128.int8.onnx",
+                        "joiner-epoch-99-avg-1-chunk-16-left-128.int8.onnx",
+                        "tokens.txt",
+                    ],
                 )
 
-            encoder = next(iter(model_dir.glob("encoder*.int8.onnx")), None)
-            decoder = next(iter(model_dir.glob("decoder*.int8.onnx")), None)
-            joiner = next(iter(model_dir.glob("joiner*.int8.onnx")), None)
+            encoder = model_dir / "encoder-epoch-99-avg-1-chunk-16-left-128.int8.onnx"
+            decoder = model_dir / "decoder-epoch-99-avg-1-chunk-16-left-128.int8.onnx"
+            joiner = model_dir / "joiner-epoch-99-avg-1-chunk-16-left-128.int8.onnx"
             tokens = model_dir / "tokens.txt"
             if not all((encoder, decoder, joiner, tokens.exists())):
                 raise RuntimeError("ملفات نموذج Sherpa غير مكتملة؛ احذف مجلد models/sherpa-zipformer-en وأعد التشغيل")
@@ -494,7 +498,7 @@ class Engine:
                 while recognizer.is_ready(stream):
                     recognizer.decode_stream(stream)
                 if recognizer.is_endpoint(stream):
-                    result = recognizer.get_result(stream)
+                    result = recognizer.get_result_all(stream)
                     emit(result.text)
                     recognizer.reset(stream)
 
