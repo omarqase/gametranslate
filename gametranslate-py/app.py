@@ -419,20 +419,32 @@ class Engine:
             import sherpa_onnx
             from huggingface_hub import snapshot_download
 
-            model_dir = DATA / "models" / "sherpa-zipformer-en"
-            model_dir.mkdir(parents=True, exist_ok=True)
-            if not (model_dir / "encoder-epoch-99-avg-1-chunk-16-left-128.int8.onnx").exists():
-                self.status("أول تشغيل: تنزيل نموذج التعرف (حوالي 70MB)...")
+            model_name = "sherpa-zipformer-en"
+            bundled_dir = BASE / "models" / model_name
+            data_dir = DATA / "models" / model_name
+            model_files = [
+                "encoder-epoch-99-avg-1-chunk-16-left-128.int8.onnx",
+                "decoder-epoch-99-avg-1-chunk-16-left-128.int8.onnx",
+                "joiner-epoch-99-avg-1-chunk-16-left-128.int8.onnx",
+                "tokens.txt",
+            ]
+
+            def model_is_ready(folder):
+                return all((folder / name).is_file() for name in model_files)
+
+            model_dir = bundled_dir if model_is_ready(bundled_dir) else data_dir
+            if not model_is_ready(model_dir):
+                model_dir.mkdir(parents=True, exist_ok=True)
+                self.status("تنزيل نموذج التعرف لأول مرة (حوالي 72MB)...")
+                log(f"downloading sherpa model to {model_dir}")
                 snapshot_download(
                     repo_id="csukuangfj/sherpa-onnx-streaming-zipformer-en-2023-06-26",
                     local_dir=str(model_dir),
-                    allow_patterns=[
-                        "encoder-epoch-99-avg-1-chunk-16-left-128.int8.onnx",
-                        "decoder-epoch-99-avg-1-chunk-16-left-128.int8.onnx",
-                        "joiner-epoch-99-avg-1-chunk-16-left-128.int8.onnx",
-                        "tokens.txt",
-                    ],
+                    allow_patterns=model_files,
                 )
+            if not model_is_ready(model_dir):
+                raise RuntimeError("تنزيل نموذج Sherpa لم يكتمل. افحص الاتصال ثم أعد التشغيل.")
+            log(f"sherpa model directory: {model_dir}")
 
             encoder = model_dir / "encoder-epoch-99-avg-1-chunk-16-left-128.int8.onnx"
             decoder = model_dir / "decoder-epoch-99-avg-1-chunk-16-left-128.int8.onnx"
@@ -635,6 +647,7 @@ class App:
 
         tk.Label(r, text=":مفتاح Gemini API", font=f, anchor="e").pack(fill="x", padx=20, pady=(15, 2))
         self.key_var = tk.StringVar(value=self.cfg["gemini_api_key"])
+        self.key_var.trace_add("write", self.save_settings)
         tk.Entry(r, textvariable=self.key_var, show="*", font=f).pack(fill="x", padx=20)
 
         tk.Label(r, text=":الموديل", font=f, anchor="e").pack(fill="x", padx=20, pady=(10, 0))
@@ -670,14 +683,17 @@ class App:
         r.protocol("WM_DELETE_WINDOW", self.close)
         r.after(100, self.poll)
 
+    def save_settings(self, *_):
+        self.cfg["gemini_api_key"] = self.key_var.get().strip()
+        self.cfg["model"] = self.model_var.get()
+        save_cfg(self.cfg)
+
     def toggle(self):
         if self.running:
             self.engine.stop()
             self.set_stopped("متوقف")
         else:
-            self.cfg["gemini_api_key"] = self.key_var.get().strip()
-            self.cfg["model"] = self.model_var.get()
-            save_cfg(self.cfg)
+            self.save_settings()
             self.running = True
             self.btn.config(text="إيقاف الترجمة")
             self.engine.start(self.cfg)
