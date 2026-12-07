@@ -111,7 +111,7 @@ class Translator:
 
     def _conn(self):
         if self.conn is None:
-            self.conn = http.client.HTTPSConnection("api.deepseek.com", timeout=20)
+            self.conn = http.client.HTTPSConnection("api.deepseek.com", timeout=15)
         return self.conn
 
     def translate(self, key, game, terms, text, on_partial=None):
@@ -120,74 +120,112 @@ class Translator:
             return self.cache[ck]
         if not key:
             raise RuntimeError("اكتب مفتاح API أولاً")
+
         low = text.lower()
         rel = [f"{k}={v}" for k, v in terms.items() if k.lower() in low]
         system = (
-            "ترجم هذه الجملة المنطوقة من لعبة أو مقطع إلى العربية الطبيعية الواقعية كما يقولها الناس، وليس حرفياً. "
+            "ترجم الجملة التالية من حوار لعبة إلى عربية طبيعية ومختصرة، لا تترجم حرفياً. "
             f"اللعبة: {game}. "
-            + ("مصطلحات يجب الالتزام بها: " + "، ".join(rel) + ". " if rel else "")
-            + ("الجملة السابقة للسياق: " + self.last + ". " if self.last else "")
-            + "أجب بالترجمة فقط."
+            + ("التزم بهذه المصطلحات: " + "، ".join(rel) + ". " if rel else "")
+            + ("السياق السابق: " + self.last + ". " if self.last else "")
+            + "حافظ على المعنى والنبرة. لا تضف شرحاً. أجب بالترجمة فقط."
         )
         body = json.dumps({
             "model": "deepseek-flash",
             "thinking": {"type": "disabled"},
-            "max_tokens": 120,
-            "temperature": 0.3,
+            "max_tokens": 96,
+            "temperature": 0.2,
             "stream": True,
             "messages": [
                 {"role": "system", "content": system},
                 {"role": "user", "content": text},
             ],
         })
-        headers = {"Content-Type": "application/json", "Authorization": "Bearer " + key}
-        out = ""
+        headers = {
+            "Content-Type": "application/json",
+            "Authorization": "Bearer " + key,
+            "Accept": "text/event-stream",
+        }
+
         for attempt in (1, 2):
+            out = ""
+            received_done = False
             try:
                 c = self._conn()
                 c.request("POST", "/chat/completions", body, headers)
                 resp = c.getresponse()
+
                 if resp.status != 200:
-                    err = resp.read().decode("utf-8", "ignore")[:150]
+                    raw_error = resp.read().decode("utf-8", "replace")
                     self.conn = None
-                    raise RuntimeError(f"DeepSeek خطأ {resp.status}: {err}")
-                out = ""
-                while True:
-                    line = resp.readline()
-                    if not line:
-                        break
-                    line = line.decode("utf-8", "ignore").strip()
+                    try:
+                        error_data = json.loads(raw_error)
+                        error_obj = error_data.get("error", {})
+                        detail = error_obj.get("message") if isinstance(error_obj, dict) else error_obj
+                        detail = detail or error_data.get("message") or raw_error
+                    except Exception:
+                        detail = raw_error
+                    detail = str(detail).strip()[:700] or "استجابة فارغة من الخادم"
+                    raise RuntimeError(f"DeepSeek HTTP {resp.status}: {detail}")
+
+                for raw_line in resp:
+                    line = raw_line.decode("utf-8", "replace").strip()
                     if not line.startswith("data:"):
                         continue
-                    d = line[5:].strip()
-                    if d == "[DONE]":
+                    data = line[5:].strip()
+                    if data == "[DONE]":
+                        received_done = True
                         break
-                    try:
-                        delta = json.loads(d)["choices"][0]["delta"].get("content") or ""
-                    except Exception:
+                    if not data:
                         continue
-                    if delta:
-                        out += delta
+                    try:
+                        event = json.loads(data)
+                    except json.JSONDecodeError:
+                        continue
+
+                    if event.get("error"):
+                        detail = event["error"]
+                        if isinstance(detail, dict):
+                            detail = detail.get("message", detail)
+                        raise RuntimeError(f"DeepSeek stream error: {str(detail)[:500]}")
+
+                    choices = event.get("choices") or []
+                    if not choices:
+                        continue
+                    delta = choices[0].get("delta") or {}
+                    piece = delta.get("content") or ""
+                    if piece:
+                        out += piece
                         if on_partial:
                             on_partial(out)
+
+                if not received_done:
+                    raise RuntimeError("انقطع اتصال الترجمة قبل اكتمال الرد")
                 try:
                     resp.read()
                 except Exception:
                     self.conn = None
-                break
+
+                out = out.strip()
+                if not out:
+                    raise RuntimeError("DeepSeek أعاد رداً فارغاً")
+                self.cache[ck] = out
+                if len(self.cache) > 300:
+                    self.cache.clear()
+                    self.cache[ck] = out
+                self.last = text
+                return out
+
             except RuntimeError:
+                self.conn = None
                 raise
-            except (http.client.HTTPException, OSError) as e:
+            except (http.client.HTTPException, OSError, TimeoutError) as e:
                 self.conn = None
                 if attempt == 2:
-                    raise RuntimeError(f"فشل الاتصال: {e}")
-        out = out.strip()
-        if not out:
-            raise RuntimeError("رد فارغ")
-        self.cache[ck] = out
-        self.last = text
-        return out
+                    raise RuntimeError(f"فشل الاتصال بـ DeepSeek بعد محاولتين: {e}")
+                time.sleep(0.15)
 
+        raise RuntimeError("فشلت الترجمة لسبب غير معروف")
 
 # ---------------- كشف الكلام ----------------
 class Segmenter:
