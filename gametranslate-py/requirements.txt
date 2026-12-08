@@ -1,8 +1,7 @@
-faster-whisper
-PyAudioWPatch
 numpy
 psutil
-huggingface_hub
-vosk
 google-genai
-sherpa-onnx
+rapidocr
+onnxruntime
+mss
+opencv-python-headless
