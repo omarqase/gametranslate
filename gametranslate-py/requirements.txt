@@ -5,3 +5,4 @@ rapidocr
 onnxruntime
 mss
 opencv-python-headless
+openai
