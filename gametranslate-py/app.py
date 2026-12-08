@@ -235,6 +235,7 @@ class Engine:
                     )
                     result = ar
                 except Exception as e:
+                    tr_s = time.perf_counter() - t1
                     log(f"translate error: {e}")
                     result = "(تعذرت الترجمة) " + text
 
