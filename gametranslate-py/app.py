@@ -156,7 +156,6 @@ class Translator:
                 config=request_config,
             )
             out = getattr(response, "text", None) or ""
-            first_token_s = time.perf_counter() - request_started
         except Exception as e:
             raise RuntimeError(f"Gemini API: {str(e)[:600]}") from e
 
