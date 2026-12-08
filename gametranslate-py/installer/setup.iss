@@ -1,6 +1,6 @@
 [Setup]
 AppName=GameTranslate
-AppVersion=0.2
+AppVersion=0.3
 DefaultDirName={localappdata}\GameTranslate
 DefaultGroupName=GameTranslate
 DisableProgramGroupPage=yes
@@ -23,39 +23,3 @@ Name: "{group}\Uninstall GameTranslate"; Filename: "{uninstallexe}"
 
 [Run]
 Filename: "{app}\GameTranslate.exe"; Description: "Launch GameTranslate"; Flags: postinstall nowait skipifsilent
-
-[Code]
-var
-  KeyPage: TInputQueryWizardPage;
-
-function EscapeJson(Value: String): String;
-begin
-  Result := Value;
-  StringChangeEx(Result, '\', '\\', True);
-  StringChangeEx(Result, '"', '\"', True);
-  StringChangeEx(Result, #13, '\r', True);
-  StringChangeEx(Result, #10, '\n', True);
-end;
-
-procedure InitializeWizard;
-begin
-  KeyPage := CreateInputQueryPage(wpSelectDir, 'Translation service',
-    'Gemini API key', 'Enter your Gemini API key. You can also change it later inside the app.');
-  KeyPage.Add('API key:', False);
-end;
-
-procedure CurStepChanged(CurStep: TSetupStep);
-var
-  Dir, Cfg: String;
-begin
-  if CurStep = ssPostInstall then
-  begin
-    Dir := ExpandConstant('{userappdata}\GameTranslate');
-    Cfg := Dir + '\config.json';
-    ForceDirectories(Dir);
-    if Trim(KeyPage.Values[0]) <> '' then
-      SaveStringToFile(Cfg,
-        '{"gemini_api_key":"' + EscapeJson(Trim(KeyPage.Values[0])) + '","model":"screen"}',
-        False);
-  end;
-end;
