@@ -142,7 +142,10 @@ class Translator:
                 contents=text,
                 config=types.GenerateContentConfig(
                     system_instruction=system,
-                    max_output_tokens=128,
+                    max_output_tokens=96,
+                    thinking_config=types.ThinkingConfig(
+                        thinking_level=types.ThinkingLevel.MINIMAL,
+                    ),
                 ),
             )
             for chunk in stream:
@@ -221,7 +224,9 @@ class Engine:
 
             ocr = RapidOCR()
             monitor_region = cfg.get("ocr_region", DEFAULTS["ocr_region"])
-            interval = 0.32
+            # Poll subtitles frequently; the wait below is only the remaining interval
+            # after OCR finishes, not an extra delay added on top of OCR processing.
+            interval = 0.16
             tq = queue.Queue()
             tr = Translator()
             self._translator_thread(cfg, ev, tq, tr)
@@ -249,9 +254,11 @@ class Engine:
                 stable_count = 0
                 recent_sent = {}
                 last_status = time.time()
+                ocr_time_total = 0.0
+                ocr_time_count = 0
 
                 while not ev.is_set():
-                    started = time.time()
+                    started = time.perf_counter()
                     shot = sct.grab(region)
                     frame = np.asarray(shot)
                     frame = cv2.cvtColor(frame, cv2.COLOR_BGRA2BGR)
@@ -260,7 +267,11 @@ class Engine:
                     if frame.shape[1] < 1500:
                         frame = cv2.resize(frame, None, fx=1.35, fy=1.35, interpolation=cv2.INTER_CUBIC)
 
+                    ocr_started = time.perf_counter()
                     result = ocr(frame)
+                    ocr_elapsed = time.perf_counter() - ocr_started
+                    ocr_time_total += ocr_elapsed
+                    ocr_time_count += 1
                     texts = getattr(result, "txts", None) or []
                     scores = getattr(result, "scores", None) or []
                     lines = []
@@ -297,10 +308,14 @@ class Engine:
                         stable_count = 0
 
                     if time.time() - last_status >= 10:
+                        avg_ocr_ms = (ocr_time_total / max(1, ocr_time_count)) * 1000
+                        log(f"OCR performance: avg {avg_ocr_ms:.0f}ms/frame")
+                        ocr_time_total = 0.0
+                        ocr_time_count = 0
                         self.status("شغّال ✓ | قراءة الترجمة من الشاشة")
                         last_status = time.time()
 
-                    elapsed = time.time() - started
+                    elapsed = time.perf_counter() - started
                     if elapsed < interval:
                         ev.wait(interval - elapsed)
 
