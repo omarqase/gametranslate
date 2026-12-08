@@ -127,8 +127,8 @@ class Translator:
         low = text.lower()
         rel = [f"{k}={v}" for k, v in terms.items() if k.lower() in low]
         system = (
-            "Translate this video-game dialogue into concise, natural Arabic. "
-            "Do not translate literally. Preserve the speaker's tone, intent, and meaning. "
+            "Localize this video-game subtitle into fluent, natural Arabic that sounds like real dialogue. "
+            "Avoid stiff textbook phrasing and word-for-word translation. Keep it concise while preserving the full meaning, tone, humor, sarcasm, and intent. "
             f"Game: {game}. "
             + ("Use these game terms consistently: " + ", ".join(rel) + ". " if rel else "")
             + ("Previous subtitle for context only: " + self.last + ". " if self.last else "")
@@ -287,14 +287,11 @@ class Engine:
                         )
                         if stable_count >= 2 and normalized not in recent_sent and not near_duplicate:
                             game, terms = self.glossary.for_exe(foreground_exe())
-                            while not tq.empty():
-                                try:
-                                    tq.get_nowait()
-                                except queue.Empty:
-                                    break
+                            # لا تحذف الجمل المنتظرة: ترجمة Gemini قد تستغرق عدة ثوانٍ،
+                            # وحذف الطابور هنا كان يُسقط كل جملة تصل أثناء ترجمة الجملة السابقة.
                             tq.put((found, game, terms, 0.0))
                             recent_sent[normalized] = now
-                            log(f"OCR subtitle: {found}")
+                            log(f"OCR subtitle queued ({tq.qsize()} waiting): {found}")
                     else:
                         candidate = ""
                         stable_count = 0
