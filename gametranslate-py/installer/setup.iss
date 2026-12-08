@@ -56,7 +56,7 @@ begin
     ForceDirectories(Dir);
     if Trim(KeyPage.Values[0]) <> '' then
       SaveStringToFile(Cfg,
-        '{"gemini_api_key":"' + EscapeJson(Trim(KeyPage.Values[0])) + '","model":"sherpa"}',
+        '{"gemini_api_key":"' + EscapeJson(Trim(KeyPage.Values[0])) + '","model":"screen"}',
         False);
   end;
 end;
