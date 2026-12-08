@@ -5,6 +5,5 @@ onnxruntime
 mss
 opencv-python-headless
 ctranslate2
-transformers>=4.40,<5
 sentencepiece
 huggingface_hub
