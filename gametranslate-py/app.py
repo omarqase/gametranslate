@@ -109,6 +109,8 @@ class Translator:
         self.last = ""
         self.client = None
         self.key = ""
+        self.request_count = 0
+        self.last_metrics = {}
 
     def translate(self, key, game, terms, text, on_partial=None):
         ck = game + "|" + text
@@ -136,27 +138,50 @@ class Translator:
         )
 
         out = ""
+        self.request_count += 1
+        # Alternate request styles to compare real latency on the user's connection.
+        mode = "stream" if self.request_count % 2 == 1 else "nonstream"
+        request_started = time.perf_counter()
+        first_token_s = None
         try:
-            stream = self.client.models.generate_content_stream(
-                model="gemini-3.5-flash-lite",
-                contents=text,
-                config=types.GenerateContentConfig(
-                    system_instruction=system,
-                    max_output_tokens=96,
-                    thinking_config=types.ThinkingConfig(
-                        thinking_level=types.ThinkingLevel.MINIMAL,
-                    ),
+            request_config = types.GenerateContentConfig(
+                system_instruction=system,
+                max_output_tokens=96,
+                thinking_config=types.ThinkingConfig(
+                    thinking_level=types.ThinkingLevel.MINIMAL,
                 ),
             )
-            for chunk in stream:
-                piece = getattr(chunk, "text", None) or ""
-                if piece:
-                    out += piece
-                    if on_partial:
-                        on_partial(out)
+            if mode == "stream":
+                stream = self.client.models.generate_content_stream(
+                    model="gemini-3.5-flash-lite",
+                    contents=text,
+                    config=request_config,
+                )
+                for chunk in stream:
+                    piece = getattr(chunk, "text", None) or ""
+                    if piece:
+                        if first_token_s is None:
+                            first_token_s = time.perf_counter() - request_started
+                        out += piece
+                        if on_partial:
+                            on_partial(out)
+            else:
+                response = self.client.models.generate_content(
+                    model="gemini-3.5-flash-lite",
+                    contents=text,
+                    config=request_config,
+                )
+                out = getattr(response, "text", None) or ""
+                first_token_s = time.perf_counter() - request_started
         except Exception as e:
             raise RuntimeError(f"Gemini API: {str(e)[:600]}") from e
 
+        total_s = time.perf_counter() - request_started
+        self.last_metrics = {
+            "mode": mode,
+            "first_token_s": first_token_s,
+            "total_s": total_s,
+        }
         out = out.strip()
         if not out:
             raise RuntimeError("Gemini أعاد ترجمة فارغة")
@@ -204,7 +229,13 @@ class Engine:
                 try:
                     ar = tr.translate(cfg["gemini_api_key"], game, terms, text, part)
                     tr_s = time.time() - t1
-                    log(f"tr {tr_s:.1f}s (first {first[0] or 0:.1f}s): {ar}")
+                    metrics = tr.last_metrics
+                    log(
+                        f"Gemini benchmark mode={metrics.get('mode', 'unknown')} "
+                        f"total={metrics.get('total_s', tr_s):.2f}s "
+                        f"first={metrics.get('first_token_s') or 0:.2f}s "
+                        f"(ui_first={first[0] or 0:.2f}s): {ar}"
+                    )
                     self.status(f"شغّال ✓ | الترجمة {tr_s:.1f}ث")
                     self.ui_q.put(("sub", ar, show))
                 except Exception as e:
