@@ -219,8 +219,7 @@ class Engine:
                     log(
                         f"Gemini worker={worker_id} mode={metrics.get('mode', 'unknown')} "
                         f"queue={queue_wait_s:.2f}s "
-                        f"api={metrics.get('total_s', tr_s):.2f}s "
-                        f"first={metrics.get('first_token_s') or 0:.2f}s: {ar}"
+                        f"api={metrics.get('total_s', tr_s):.2f}s: {ar}"
                     )
                     result = ar
                 except Exception as e:
