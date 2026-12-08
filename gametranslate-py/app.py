@@ -213,7 +213,7 @@ class Engine:
                     tr_s = time.perf_counter() - t1
                     metrics = tr.last_metrics
                     log(
-                        f"Gemini worker={worker_id} mode={metrics.get('mode', 'unknown')} "
+                        f"DeepSeek worker={worker_id} mode={metrics.get('mode', 'unknown')} "
                         f"queue={queue_wait_s:.2f}s "
                         f"api={metrics.get('total_s', tr_s):.2f}s: {ar}"
                     )
@@ -233,7 +233,7 @@ class Engine:
                         next_to_show[0] += 1
                 self.status(f"شغّال ✓ | آخر ترجمة {tr_s:.1f}ث")
 
-        for worker_id in range(2):
+        for worker_id in range(3):
             threading.Thread(target=tr_worker, args=(worker_id + 1,), daemon=True).start()
 
 
