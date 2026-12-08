@@ -1,4 +1,4 @@
-# GameTranslate (Python) - ترجمة صوت النظام إلى عربي واقعي مع واجهة بسيطة
+# GameTranslate - OCR subtitles from games and translate them to Arabic
 import os
 import sys
 import json
@@ -8,6 +8,7 @@ import ctypes
 import threading
 import traceback
 import re
+import difflib
 from pathlib import Path
 
 import numpy as np
@@ -276,7 +277,11 @@ class Engine:
 
                         now = time.time()
                         recent_sent = {k: v for k, v in recent_sent.items() if now - v < 45}
-                        if stable_count >= 2 and normalized not in recent_sent:
+                        near_duplicate = any(
+                            difflib.SequenceMatcher(None, normalized, old).ratio() >= 0.97
+                            for old in recent_sent
+                        )
+                        if stable_count >= 2 and normalized not in recent_sent and not near_duplicate:
                             game, terms = self.glossary.for_exe(foreground_exe())
                             while not tq.empty():
                                 try:
