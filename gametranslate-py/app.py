@@ -258,7 +258,7 @@ class Engine:
         try:
             self.status("جاري تجهيز قارئ الترجمة على الشاشة...")
             from mss import MSS
-            from rapidocr import RapidOCR
+            from rapidocr import ModelType, RapidOCR
             import cv2
 
             # Subtitles are short English lines: use the lightweight PP-OCRv6
@@ -266,8 +266,8 @@ class Engine:
             # to the detector's default 736px minimum side.
             ocr = RapidOCR(params={
                 "Global.use_cls": False,
-                "Det.model_type": "tiny",
-                "Rec.model_type": "tiny",
+                "Det.model_type": ModelType.TINY,
+                "Rec.model_type": ModelType.TINY,
                 "Det.limit_type": "max",
                 "Det.limit_side_len": 960,
                 "EngineConfig.onnxruntime.intra_op_num_threads": max(1, min(4, os.cpu_count() or 4)),
