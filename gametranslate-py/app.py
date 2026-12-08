@@ -186,7 +186,7 @@ class Translator:
 
         request_started = time.perf_counter()
         try:
-            source_tokens = self.source_spm.encode(text, out_type=str)
+            source_tokens = self.source_spm.encode(text, out_type=str) + ["</s>"]
             result = self.model.translate_batch(
                 [source_tokens],
                 beam_size=1,
