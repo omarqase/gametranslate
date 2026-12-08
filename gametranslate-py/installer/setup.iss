@@ -14,7 +14,6 @@ WizardStyle=classic
 
 [Files]
 Source: "..\dist\GameTranslate\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs
-Source: "..\models\*"; DestDir: "{app}\models"; Excludes: ".cache"; Flags: recursesubdirs createallsubdirs
 Source: "..\glossary.json"; DestDir: "{app}"
 
 [Icons]
