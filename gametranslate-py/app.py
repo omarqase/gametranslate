@@ -261,7 +261,7 @@ class Engine:
                     lines = []
                     for i, line in enumerate(texts):
                         score = float(scores[i]) if i < len(scores) else 1.0
-                        line = re.sub(r"\\s+", " ", str(line)).strip()
+                        line = re.sub(r"\s+", " ", str(line)).strip()
                         if line and score >= 0.38:
                             lines.append(line)
                     found = " ".join(lines).strip()
