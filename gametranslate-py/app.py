@@ -157,7 +157,7 @@ class Translator:
             source_dir = model_bin.parent
             if model_dir.exists():
                 shutil.rmtree(model_dir)
-            shutil.copytree(source_dir, model_dir)
+            shutil.move(str(source_dir), str(model_dir))
             shutil.rmtree(extract_dir, ignore_errors=True)
             model_bin = model_dir / "model.bin"
 
