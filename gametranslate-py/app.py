@@ -228,14 +228,18 @@ class Engine:
 
             with MSS() as sct:
                 monitor = sct.primary_monitor
-                left = monitor.left + int(monitor.width * float(monitor_region.get("x", 0)))
-                top = monitor.top + int(monitor.height * float(monitor_region.get("y", 0.62)))
-                width = max(100, int(monitor.width * float(monitor_region.get("w", 1))))
-                height = max(70, int(monitor.height * float(monitor_region.get("h", 0.38))))
+                monitor_left = int(monitor["left"])
+                monitor_top = int(monitor["top"])
+                monitor_width = int(monitor["width"])
+                monitor_height = int(monitor["height"])
+                left = monitor_left + int(monitor_width * float(monitor_region.get("x", 0)))
+                top = monitor_top + int(monitor_height * float(monitor_region.get("y", 0.62)))
+                width = max(100, int(monitor_width * float(monitor_region.get("w", 1))))
+                height = max(70, int(monitor_height * float(monitor_region.get("h", 0.38))))
                 region = {
                     "left": left, "top": top,
-                    "width": min(width, monitor.left + monitor.width - left),
-                    "height": min(height, monitor.top + monitor.height - top),
+                    "width": max(1, min(width, monitor_left + monitor_width - left)),
+                    "height": max(1, min(height, monitor_top + monitor_height - top)),
                 }
                 log(f"OCR region: {region}")
                 self.status("OCR جاهز ✓ | راقب الترجمة أسفل الشاشة")
