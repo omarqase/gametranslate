@@ -137,7 +137,6 @@ class Translator:
         )
 
         out = ""
-        self.request_count += 1
         # This application displays completed subtitles, so streaming adds no
         # visible benefit. Use one consistent request path for reliable metrics.
         mode = "nonstream"
