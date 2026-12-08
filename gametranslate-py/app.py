@@ -305,7 +305,11 @@ class Engine:
             interval = 0.16
             tq = queue.Queue()
             translator_ready = threading.Event()
-            self._translator_thread(cfg, ev, tq, translator_ready)
+            threading.Thread(
+                target=self._translator_thread,
+                args=(cfg, ev, tq, translator_ready),
+                daemon=True,
+            ).start()
             translator_ready.wait()
             if ev.is_set():
                 return
