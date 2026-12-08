@@ -261,7 +261,19 @@ class Engine:
             from rapidocr import RapidOCR
             import cv2
 
-            ocr = RapidOCR()
+            # Subtitles are short English lines: use the lightweight PP-OCRv6
+            # models, skip the 180-degree classifier, and never upscale the tiny ROI
+            # to the detector's default 736px minimum side.
+            ocr = RapidOCR(params={
+                "Global.use_cls": False,
+                "Det.model_type": "tiny",
+                "Rec.model_type": "tiny",
+                "Det.limit_type": "max",
+                "Det.limit_side_len": 960,
+                "EngineConfig.onnxruntime.intra_op_num_threads": max(1, min(4, os.cpu_count() or 4)),
+                "EngineConfig.onnxruntime.inter_op_num_threads": 1,
+                "EngineConfig.onnxruntime.enable_cpu_mem_arena": True,
+            })
             monitor_region = cfg.get("ocr_region", DEFAULTS["ocr_region"])
             # Poll subtitles frequently; the wait below is only the remaining interval
             # after OCR finishes, not an extra delay added on top of OCR processing.
@@ -303,13 +315,14 @@ class Engine:
                     frame = np.asarray(shot)
                     frame = cv2.cvtColor(frame, cv2.COLOR_BGRA2BGR)
 
-                    # تكبير بسيط يساعد على قراءة الخطوط الصغيرة دون حفظ صور مؤقتة.
-                    if frame.shape[1] < 1500:
-                        frame = cv2.resize(frame, None, fx=1.35, fy=1.35, interpolation=cv2.INTER_CUBIC)
-
+                    # لا تكبّر الصورة؛ تكبيرها ثم إعادة RapidOCR لتكبير الضلع القصير
+                    # كان يضاعف حجم الإدخال بلا فائدة ويستهلك وقتاً كبيراً.
                     ocr_started = time.perf_counter()
                     result = ocr(frame)
                     ocr_elapsed = time.perf_counter() - ocr_started
+                    model_elapsed = getattr(result, "elapse", None)
+                    if model_elapsed:
+                        log(f"OCR stages: {model_elapsed}")
                     ocr_time_total += ocr_elapsed
                     ocr_time_count += 1
                     texts = getattr(result, "txts", None) or []
