@@ -129,12 +129,12 @@ class Translator:
         low = text.lower()
         rel = [f"{k}={v}" for k, v in terms.items() if k.lower() in low]
         system = (
-            "Localize this video-game subtitle into fluent, natural Arabic that sounds like real dialogue. "
-            "Avoid stiff textbook phrasing and word-for-word translation. Keep it concise while preserving the full meaning, tone, humor, sarcasm, and intent. "
+            "Translate this video-game subtitle into concise, natural Saudi-leaning colloquial Arabic (white Saudi dialect). "
+            "Use everyday Saudi wording such as وش، أبغى، تبي، الحين، مو، and عشان when they fit naturally. "
+            "Avoid formal MSA, Egyptian or Levantine wording, and literal translation. Preserve the full meaning, tone, humor, and sarcasm. "
+            "Keep names unchanged. Do not explain, add details, or merge subtitles. Return only the Arabic dialogue. "
             f"Game: {game}. "
             + ("Use these game terms consistently: " + ", ".join(rel) + ". " if rel else "")
-            + ("Previous subtitle for context only: " + self.last + ". " if self.last else "")
-            + "The input is the NEW subtitle, not a continuation of the previous one. If it starts with a speaker name such as Detch:, keep that name unchanged and translate only the dialogue. Do not merge subtitles. Do not add explanations or information. Return only the Arabic translation."
         )
 
         out = ""
@@ -146,7 +146,7 @@ class Translator:
         try:
             request_config = types.GenerateContentConfig(
                 system_instruction=system,
-                max_output_tokens=96,
+                max_output_tokens=72,
                 thinking_config=types.ThinkingConfig(
                     thinking_level=types.ThinkingLevel.MINIMAL,
                 ),
@@ -211,39 +211,46 @@ class Engine:
 
     def _translator_thread(self, cfg, ev, tq, tr):
         show = cfg["show_seconds"]
+        result_lock = threading.Lock()
+        completed = {}
+        next_to_show = [0]
 
-        def tr_worker():
+        def tr_worker(worker_id):
             while not ev.is_set():
                 try:
-                    text, game, terms, ocr_s = tq.get(timeout=0.2)
+                    seq, text, game, terms, ocr_s = tq.get(timeout=0.2)
                 except queue.Empty:
                     continue
-                t1 = time.time()
-                first = [None]
-
-                def part(x):
-                    if first[0] is None:
-                        first[0] = time.time() - t1
-                    self.ui_q.put(("sub", x, show))
-
+                t1 = time.perf_counter()
                 try:
-                    ar = tr.translate(cfg["gemini_api_key"], game, terms, text, part)
-                    tr_s = time.time() - t1
+                    # Do not stream partial results from concurrent workers:
+                    # completed subtitles are displayed in their original order.
+                    ar = tr.translate(cfg["gemini_api_key"], game, terms, text, None)
+                    tr_s = time.perf_counter() - t1
                     metrics = tr.last_metrics
                     log(
-                        f"Gemini benchmark mode={metrics.get('mode', 'unknown')} "
+                        f"Gemini worker={worker_id} mode={metrics.get('mode', 'unknown')} "
                         f"total={metrics.get('total_s', tr_s):.2f}s "
-                        f"first={metrics.get('first_token_s') or 0:.2f}s "
-                        f"(ui_first={first[0] or 0:.2f}s): {ar}"
+                        f"first={metrics.get('first_token_s') or 0:.2f}s: {ar}"
                     )
-                    self.status(f"شغّال ✓ | الترجمة {tr_s:.1f}ث")
-                    self.ui_q.put(("sub", ar, show))
+                    result = ar
                 except Exception as e:
                     log(f"translate error: {e}")
-                    self.status(f"تعذرت الترجمة: {e}")
-                    self.ui_q.put(("sub", "(تعذرت الترجمة) " + text, show))
+                    result = "(تعذرت الترجمة) " + text
 
-        threading.Thread(target=tr_worker, daemon=True).start()
+                # Two requests can finish in either order. Buffer results and
+                # release them to the overlay strictly in subtitle order.
+                with result_lock:
+                    completed[seq] = result
+                    while next_to_show[0] in completed:
+                        ready = completed.pop(next_to_show[0])
+                        self.ui_q.put(("sub", ready, show))
+                        next_to_show[0] += 1
+                self.status(f"شغّال ✓ | آخر ترجمة {tr_s:.1f}ث")
+
+        for worker_id in range(2):
+            threading.Thread(target=tr_worker, args=(worker_id + 1,), daemon=True).start()
+
 
 
     def _run_screen(self, cfg, ev):
@@ -261,6 +268,7 @@ class Engine:
             tq = queue.Queue()
             tr = Translator()
             self._translator_thread(cfg, ev, tq, tr)
+            subtitle_seq = 0
 
             with MSS() as sct:
                 monitor = sct.primary_monitor
@@ -331,7 +339,8 @@ class Engine:
                             game, terms = self.glossary.for_exe(foreground_exe())
                             # لا تحذف الجمل المنتظرة: ترجمة Gemini قد تستغرق عدة ثوانٍ،
                             # وحذف الطابور هنا كان يُسقط كل جملة تصل أثناء ترجمة الجملة السابقة.
-                            tq.put((found, game, terms, 0.0))
+                            tq.put((subtitle_seq, found, game, terms, 0.0))
+                            subtitle_seq += 1
                             recent_sent[normalized] = now
                             log(f"OCR subtitle queued ({tq.qsize()} waiting): {found}")
                     else:
