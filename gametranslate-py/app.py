@@ -106,13 +106,14 @@ def foreground_exe():
 class Translator:
     MODEL_REPO = "Unbakedcookie/live-translator-models"
     MODEL_FILE = "opus-mt-en-ar.zip"
-    MODEL_REVISION = "50473df"
+    MODEL_REVISION = "50473df5681764ebdef107dd78f7d21da66c28a7"
 
     def __init__(self):
         self.cache = {}
         self.last = ""
         self.model = None
-        self.tokenizer = None
+        self.source_spm = None
+        self.target_spm = None
         self.last_metrics = {}
 
     def load(self):
@@ -123,7 +124,7 @@ class Translator:
         import zipfile
         import ctranslate2
         from huggingface_hub import hf_hub_download
-        from transformers import MarianTokenizer
+        import sentencepiece as spm
 
         models_dir = DATA / "models"
         models_dir.mkdir(parents=True, exist_ok=True)
@@ -160,16 +161,13 @@ class Translator:
             shutil.rmtree(extract_dir, ignore_errors=True)
             model_bin = model_dir / "model.bin"
 
-        required = ("config.json", "model.bin", "vocab.json", "source.spm", "target.spm")
+        required = ("config.json", "model.bin", "vocabulary.json", "source.spm", "target.spm")
         missing = [name for name in required if not (model_dir / name).is_file()]
         if missing:
             raise RuntimeError("ملفات نموذج OPUS-MT ناقصة: " + ", ".join(missing))
 
-        self.tokenizer = MarianTokenizer(
-            vocab=str(model_dir / "vocab.json"),
-            source_spm=str(model_dir / "source.spm"),
-            target_spm=str(model_dir / "target.spm"),
-        )
+        self.source_spm = spm.SentencePieceProcessor(model_file=str(model_dir / "source.spm"))
+        self.target_spm = spm.SentencePieceProcessor(model_file=str(model_dir / "target.spm"))
         self.model = ctranslate2.Translator(
             str(model_dir),
             device="cpu",
@@ -183,21 +181,19 @@ class Translator:
         if ck in self.cache:
             return self.cache[ck]
 
-        if self.model is None or self.tokenizer is None:
+        if self.model is None or self.source_spm is None or self.target_spm is None:
             self.load()
 
         request_started = time.perf_counter()
         try:
-            input_ids = self.tokenizer.encode(text, add_special_tokens=True)
-            source_tokens = self.tokenizer.convert_ids_to_tokens(input_ids)
+            source_tokens = self.source_spm.encode(text, out_type=str)
             result = self.model.translate_batch(
                 [source_tokens],
                 beam_size=1,
                 max_decoding_length=128,
             )
             target_tokens = result[0].hypotheses[0]
-            target_ids = self.tokenizer.convert_tokens_to_ids(target_tokens)
-            out = self.tokenizer.decode(target_ids, skip_special_tokens=True).strip()
+            out = self.target_spm.decode(target_tokens).strip()
         except Exception as e:
             raise RuntimeError(f"OPUS-MT local translation: {str(e)[:500]}") from e
 
@@ -208,7 +204,7 @@ class Translator:
 
         # Apply game glossary only when an English term remains untranslated.
         for source, target in sorted(terms.items(), key=lambda item: len(item[0]), reverse=True):
-            pattern = re.compile(rf"(?<!\\w){re.escape(source)}(?!\\w)", re.IGNORECASE)
+            pattern = re.compile(r"(?<![A-Za-z0-9_])" + re.escape(source) + r"(?![A-Za-z0-9_])", re.IGNORECASE)
             out = pattern.sub(target, out)
 
         self.cache[ck] = out
@@ -235,7 +231,7 @@ class Engine:
     def stop(self):
         self.stop_ev.set()
 
-    def _translator_thread(self, cfg, ev, tq):
+    def _translator_thread(self, cfg, ev, tq, ready_event):
         show = cfg["show_seconds"]
         tr = Translator()
         self.status("جاري تجهيز نموذج الترجمة المحلي...")
@@ -243,11 +239,13 @@ class Engine:
         try:
             tr.load()
             log(f"OPUS-MT local model ready in {time.perf_counter() - load_started:.2f}s")
+            ready_event.set()
         except Exception as e:
             log(f"local model load error: {traceback.format_exc()}")
             self.status(f"تعذر تجهيز نموذج الترجمة: {e}")
             self.ui_q.put(("stopped",))
             ev.set()
+            ready_event.set()
             return
 
         while not ev.is_set():
@@ -301,7 +299,11 @@ class Engine:
             # after OCR finishes, not an extra delay added on top of OCR processing.
             interval = 0.16
             tq = queue.Queue()
-            self._translator_thread(cfg, ev, tq)
+            translator_ready = threading.Event()
+            self._translator_thread(cfg, ev, tq, translator_ready)
+            translator_ready.wait()
+            if ev.is_set():
+                return
             subtitle_seq = 0
 
             with MSS() as sct:
