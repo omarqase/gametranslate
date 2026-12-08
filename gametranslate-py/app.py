@@ -7,7 +7,7 @@ import queue
 import ctypes
 import threading
 import traceback
-import http.client
+import re
 from pathlib import Path
 
 import numpy as np
@@ -22,7 +22,8 @@ LOG_PATH = DATA / "log_py.txt"
 
 DEFAULTS = {
     "gemini_api_key": "",
-    "model": "sherpa",
+    "model": "screen",
+    "ocr_region": {"x": 0.0, "y": 0.62, "w": 1.0, "h": 0.38},
     "threads": 4,
     "vad_threshold": 0.01,
     "silence_ms": 250,
@@ -43,11 +44,8 @@ def load_cfg():
     try:
         stored = json.loads(CFG_PATH.read_text(encoding="utf-8"))
         cfg["gemini_api_key"] = stored.get("gemini_api_key", "")
-        cfg["model"] = stored.get("model", "sherpa")
-        if cfg["model"] == "tiny.en":
-            cfg["model"] = "sherpa"
-        if cfg["model"] not in ("sherpa", "tiny.en", "base.en", "tiny", "vosk"):
-            cfg["model"] = "sherpa"
+        cfg["model"] = "screen"
+        cfg["ocr_region"] = stored.get("ocr_region", cfg["ocr_region"])
         adv = stored.get("advanced", {})
         cfg.update(adv)
         cfg["_advanced"] = adv
@@ -57,7 +55,7 @@ def load_cfg():
 
 
 def save_cfg(cfg):
-    data = {"gemini_api_key": cfg["gemini_api_key"], "model": cfg["model"]}
+    data = {"gemini_api_key": cfg["gemini_api_key"], "model": "screen", "ocr_region": cfg.get("ocr_region", DEFAULTS["ocr_region"])}
     if cfg.get("_advanced"):
         data["advanced"] = cfg["_advanced"]
     try:
@@ -132,8 +130,8 @@ class Translator:
             "Do not translate literally. Preserve the speaker's tone, intent, and meaning. "
             f"Game: {game}. "
             + ("Use these game terms consistently: " + ", ".join(rel) + ". " if rel else "")
-            + ("Previous dialogue for context: " + self.last + ". " if self.last else "")
-            + "Do not add explanations or information. Return only the Arabic translation."
+            + ("Previous subtitle for context only: " + self.last + ". " if self.last else "")
+            + "The input is the NEW subtitle, not a continuation of the previous one. If it starts with a speaker name such as Detch:, keep that name unchanged and translate only the dialogue. Do not merge subtitles. Do not add explanations or information. Return only the Arabic translation."
         )
 
         out = ""
@@ -526,6 +524,101 @@ class Engine:
             log("sherpa worker ended")
 
 
+
+    def _run_screen(self, cfg, ev):
+        try:
+            self.status("جاري تجهيز قارئ الترجمة على الشاشة...")
+            from mss import MSS
+            from rapidocr import RapidOCR
+            import cv2
+
+            ocr = RapidOCR()
+            monitor_region = cfg.get("ocr_region", DEFAULTS["ocr_region"])
+            interval = 0.32
+            tq = queue.Queue()
+            tr = Translator()
+            self._translator_thread(cfg, ev, tq, tr)
+
+            with MSS() as sct:
+                monitor = sct.primary_monitor
+                left = monitor.left + int(monitor.width * float(monitor_region.get("x", 0)))
+                top = monitor.top + int(monitor.height * float(monitor_region.get("y", 0.62)))
+                width = max(100, int(monitor.width * float(monitor_region.get("w", 1))))
+                height = max(70, int(monitor.height * float(monitor_region.get("h", 0.38))))
+                region = {
+                    "left": left, "top": top,
+                    "width": min(width, monitor.left + monitor.width - left),
+                    "height": min(height, monitor.top + monitor.height - top),
+                }
+                log(f"OCR region: {region}")
+                self.status("OCR جاهز ✓ | راقب الترجمة أسفل الشاشة")
+                self.ui_q.put(("sub", "قارئ الترجمة جاهز ✓", 2))
+
+                candidate = ""
+                stable_count = 0
+                recent_sent = {}
+                last_status = time.time()
+
+                while not ev.is_set():
+                    started = time.time()
+                    shot = sct.grab(region)
+                    frame = np.asarray(shot)
+                    frame = cv2.cvtColor(frame, cv2.COLOR_BGRA2BGR)
+
+                    # تكبير بسيط يساعد على قراءة الخطوط الصغيرة دون حفظ صور مؤقتة.
+                    if frame.shape[1] < 1500:
+                        frame = cv2.resize(frame, None, fx=1.35, fy=1.35, interpolation=cv2.INTER_CUBIC)
+
+                    result = ocr(frame)
+                    texts = getattr(result, "txts", None) or []
+                    scores = getattr(result, "scores", None) or []
+                    lines = []
+                    for i, line in enumerate(texts):
+                        score = float(scores[i]) if i < len(scores) else 1.0
+                        line = re.sub(r"\\s+", " ", str(line)).strip()
+                        if line and score >= 0.38:
+                            lines.append(line)
+                    found = " ".join(lines).strip()
+                    normalized = re.sub(r"[^a-z0-9']+", " ", found.lower()).strip()
+
+                    if normalized and len(normalized) >= 3:
+                        if normalized == candidate:
+                            stable_count += 1
+                        else:
+                            candidate = normalized
+                            stable_count = 1
+
+                        now = time.time()
+                        recent_sent = {k: v for k, v in recent_sent.items() if now - v < 45}
+                        if stable_count >= 2 and normalized not in recent_sent:
+                            game, terms = self.glossary.for_exe(foreground_exe())
+                            while not tq.empty():
+                                try:
+                                    tq.get_nowait()
+                                except queue.Empty:
+                                    break
+                            tq.put((found, game, terms, 0.0))
+                            recent_sent[normalized] = now
+                            log(f"OCR subtitle: {found}")
+                    else:
+                        candidate = ""
+                        stable_count = 0
+
+                    if time.time() - last_status >= 10:
+                        self.status("شغّال ✓ | قراءة الترجمة من الشاشة")
+                        last_status = time.time()
+
+                    elapsed = time.time() - started
+                    if elapsed < interval:
+                        ev.wait(interval - elapsed)
+
+        except Exception as e:
+            log("SCREEN OCR ERROR: " + traceback.format_exc())
+            self.status(f"خطأ OCR: {e}")
+            self.ui_q.put(("stopped",))
+        finally:
+            log("screen OCR worker ended")
+
     def _run(self, cfg, ev):
         cap = None
         try:
@@ -533,6 +626,7 @@ class Engine:
                 self.status("أدخل مفتاح Gemini API أولاً")
                 self.ui_q.put(("stopped",))
                 return
+            return self._run_screen(cfg, ev)
             if cfg["model"] == "sherpa":
                 return self._run_sherpa(cfg, ev)
             if cfg["model"] == "vosk":
@@ -650,20 +744,16 @@ class App:
         self.key_var.trace_add("write", self.save_settings)
         tk.Entry(r, textvariable=self.key_var, show="*", font=f).pack(fill="x", padx=20)
 
-        tk.Label(r, text=":الموديل", font=f, anchor="e").pack(fill="x", padx=20, pady=(10, 0))
-        self.model_var = tk.StringVar(value=self.cfg["model"])
-        for txt, val in (("Streaming - Sherpa Zipformer (موصى به)", "sherpa"),
-                         ("Whisper tiny.en (احتياطي)", "tiny.en"),
-                         ("Whisper base.en (أدق)", "base.en"),
-                         ("Vosk (قديم)", "vosk")):
-            tk.Radiobutton(r, text=txt, variable=self.model_var, value=val, font=f, anchor="e").pack(fill="x", padx=20)
+        tk.Label(r, text="مصدر الترجمة: قراءة النص المكتوب داخل اللعبة (OCR)", font=f, anchor="e").pack(fill="x", padx=20, pady=(10, 4))
+        self.area_btn = tk.Button(r, text="تحديد منطقة الترجمة على الشاشة", font=f, command=self.select_ocr_region)
+        self.area_btn.pack(fill="x", padx=20, pady=4)
 
         self.btn = tk.Button(r, text="تشغيل الترجمة", font=("Segoe UI", 13, "bold"), command=self.toggle, height=2)
-        self.btn.pack(fill="x", padx=20, pady=12)
+        self.btn.pack(fill="x", padx=20, pady=10)
 
         self.status_var = tk.StringVar(value="الحالة: متوقف")
         tk.Label(r, textvariable=self.status_var, font=f, wraplength=400, justify="right", anchor="e").pack(fill="x", padx=20)
-        tk.Label(r, text="نصيحة: شغّل اللعبة بوضع Borderless Windowed حتى تظهر الترجمة فوقها.",
+        tk.Label(r, text="حدّد مكان الترجمة مرة واحدة. يعمل أفضل مع Borderless Windowed.",
                  font=("Segoe UI", 9), wraplength=400, justify="right", anchor="e", fg="#555").pack(fill="x", padx=20, pady=(10, 0))
 
         # نافذة الترجمة
@@ -683,9 +773,65 @@ class App:
         r.protocol("WM_DELETE_WINDOW", self.close)
         r.after(100, self.poll)
 
+
+    def select_ocr_region(self):
+        if self.running:
+            self.status_var.set("أوقف الترجمة أولاً لتحديد المنطقة")
+            return
+        self.root.withdraw()
+        sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
+        win = tk.Toplevel(self.root)
+        win.overrideredirect(True)
+        win.attributes("-topmost", True)
+        win.attributes("-alpha", 0.28)
+        win.configure(bg="black")
+        win.geometry(f"{sw}x{sh}+0+0")
+        canvas = tk.Canvas(win, bg="black", highlightthickness=0, cursor="cross")
+        canvas.pack(fill="both", expand=True)
+        canvas.create_text(24, 24, anchor="nw", fill="white",
+                           text="اسحب بالماوس لتحديد مكان ظهور الترجمة داخل اللعبة — ESC للإلغاء",
+                           font=("Segoe UI", 16, "bold"))
+        state = {"x": 0, "y": 0, "rect": None}
+
+        def start(event):
+            state["x"], state["y"] = event.x, event.y
+            if state["rect"]:
+                canvas.delete(state["rect"])
+            state["rect"] = canvas.create_rectangle(event.x, event.y, event.x, event.y,
+                                                     outline="#00ff66", width=3)
+
+        def move(event):
+            if state["rect"]:
+                canvas.coords(state["rect"], state["x"], state["y"], event.x, event.y)
+
+        def finish(event):
+            x1, x2 = sorted((state["x"], event.x))
+            y1, y2 = sorted((state["y"], event.y))
+            if x2 - x1 >= 100 and y2 - y1 >= 50:
+                self.cfg["ocr_region"] = {
+                    "x": x1 / sw, "y": y1 / sh,
+                    "w": (x2 - x1) / sw, "h": (y2 - y1) / sh,
+                }
+                save_cfg(self.cfg)
+                self.status_var.set("تم حفظ منطقة الترجمة")
+            else:
+                self.status_var.set("المنطقة صغيرة جداً؛ حاول مرة ثانية")
+            win.destroy()
+            self.root.deiconify()
+
+        def cancel(_event=None):
+            win.destroy()
+            self.root.deiconify()
+
+        canvas.bind("<ButtonPress-1>", start)
+        canvas.bind("<B1-Motion>", move)
+        canvas.bind("<ButtonRelease-1>", finish)
+        win.bind("<Escape>", cancel)
+        win.focus_force()
+
     def save_settings(self, *_):
         self.cfg["gemini_api_key"] = self.key_var.get().strip()
-        self.cfg["model"] = self.model_var.get()
+        self.cfg["model"] = "screen"
         save_cfg(self.cfg)
 
     def toggle(self):
