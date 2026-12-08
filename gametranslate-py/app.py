@@ -14,7 +14,10 @@ from pathlib import Path
 import numpy as np
 import tkinter as tk
 
-# The packaged Windows app has no console stdout; prevent tqdm from writing to None.\nos.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")\n\nFROZEN = getattr(sys, "frozen", False)
+# The packaged Windows app has no console stdout; prevent tqdm from writing to None.
+os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
+
+FROZEN = getattr(sys, "frozen", False)
 BASE = Path(sys.executable).parent if FROZEN else Path(__file__).resolve().parent
 DATA = Path(os.environ.get("APPDATA", str(BASE))) / "GameTranslate"
 DATA.mkdir(parents=True, exist_ok=True)
@@ -123,7 +126,9 @@ class Translator:
         import shutil
         import zipfile
         import ctranslate2
-        from huggingface_hub import hf_hub_download\n        from huggingface_hub.utils import disable_progress_bars\n        disable_progress_bars()
+        from huggingface_hub import hf_hub_download
+        from huggingface_hub.utils import disable_progress_bars
+        disable_progress_bars()
         import sentencepiece as spm
 
         models_dir = DATA / "models"
