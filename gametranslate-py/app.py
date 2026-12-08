@@ -166,7 +166,7 @@ class Translator:
             shutil.rmtree(extract_dir, ignore_errors=True)
             model_bin = model_dir / "model.bin"
 
-        required = ("config.json", "model.bin", "vocabulary.json", "source.spm", "target.spm")
+        required = ("config.json", "model.bin", "shared_vocabulary.json", "source.spm", "target.spm")
         missing = [name for name in required if not (model_dir / name).is_file()]
         if missing:
             raise RuntimeError("ملفات نموذج OPUS-MT ناقصة: " + ", ".join(missing))
