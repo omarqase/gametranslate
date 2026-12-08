@@ -14,7 +14,7 @@ jobs:
         with:
           python-version: '3.11'
       - run: pip install -r requirements.txt pyinstaller
-      - run: pyinstaller --noconfirm --onedir --noconsole --name GameTranslate --collect-all rapidocr --collect-all onnxruntime --collect-all cv2 --collect-all mss --collect-all google.genai app.py
+      - run: pyinstaller --noconfirm --onedir --noconsole --name GameTranslate --collect-all rapidocr --collect-all onnxruntime --collect-all cv2 --collect-all mss --collect-all ctranslate2 --collect-all transformers --collect-all sentencepiece --collect-all huggingface_hub app.py
       - shell: pwsh
         run: |
           choco install innosetup -y --no-progress
