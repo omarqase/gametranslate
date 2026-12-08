@@ -1,6 +1,5 @@
 numpy
 psutil
-google-genai
 rapidocr
 onnxruntime
 mss
