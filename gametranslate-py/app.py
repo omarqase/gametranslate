@@ -109,7 +109,6 @@ class Translator:
         self.last = ""
         self.client = None
         self.key = ""
-        self.request_count = 0
         self.last_metrics = {}
 
     def translate(self, key, game, terms, text, on_partial=None):
@@ -139,8 +138,9 @@ class Translator:
 
         out = ""
         self.request_count += 1
-        # Alternate request styles to compare real latency on the user's connection.
-        mode = "stream" if self.request_count % 2 == 1 else "nonstream"
+        # This application displays completed subtitles, so streaming adds no
+        # visible benefit. Use one consistent request path for reliable metrics.
+        mode = "nonstream"
         request_started = time.perf_counter()
         first_token_s = None
         try:
@@ -151,28 +151,13 @@ class Translator:
                     thinking_level=types.ThinkingLevel.MINIMAL,
                 ),
             )
-            if mode == "stream":
-                stream = self.client.models.generate_content_stream(
-                    model="gemini-3.5-flash-lite",
-                    contents=text,
-                    config=request_config,
-                )
-                for chunk in stream:
-                    piece = getattr(chunk, "text", None) or ""
-                    if piece:
-                        if first_token_s is None:
-                            first_token_s = time.perf_counter() - request_started
-                        out += piece
-                        if on_partial:
-                            on_partial(out)
-            else:
-                response = self.client.models.generate_content(
-                    model="gemini-3.5-flash-lite",
-                    contents=text,
-                    config=request_config,
-                )
-                out = getattr(response, "text", None) or ""
-                first_token_s = time.perf_counter() - request_started
+            response = self.client.models.generate_content(
+                model="gemini-3.5-flash-lite",
+                contents=text,
+                config=request_config,
+            )
+            out = getattr(response, "text", None) or ""
+            first_token_s = time.perf_counter() - request_started
         except Exception as e:
             raise RuntimeError(f"Gemini API: {str(e)[:600]}") from e
 
@@ -209,18 +194,23 @@ class Engine:
     def stop(self):
         self.stop_ev.set()
 
-    def _translator_thread(self, cfg, ev, tq, tr):
+    def _translator_thread(self, cfg, ev, tq):
         show = cfg["show_seconds"]
         result_lock = threading.Lock()
         completed = {}
         next_to_show = [0]
 
         def tr_worker(worker_id):
+            # Each worker owns its client and metrics; sharing one Translator
+            # caused concurrent requests to overwrite each other's measurements.
+            tr = Translator()
             while not ev.is_set():
                 try:
                     seq, text, game, terms, ocr_s = tq.get(timeout=0.2)
                 except queue.Empty:
                     continue
+                queued_at = ocr_s
+                queue_wait_s = max(0.0, time.perf_counter() - queued_at) if queued_at else 0.0
                 t1 = time.perf_counter()
                 try:
                     # Do not stream partial results from concurrent workers:
@@ -230,7 +220,8 @@ class Engine:
                     metrics = tr.last_metrics
                     log(
                         f"Gemini worker={worker_id} mode={metrics.get('mode', 'unknown')} "
-                        f"total={metrics.get('total_s', tr_s):.2f}s "
+                        f"queue={queue_wait_s:.2f}s "
+                        f"api={metrics.get('total_s', tr_s):.2f}s "
                         f"first={metrics.get('first_token_s') or 0:.2f}s: {ar}"
                     )
                     result = ar
@@ -279,8 +270,7 @@ class Engine:
             # after OCR finishes, not an extra delay added on top of OCR processing.
             interval = 0.16
             tq = queue.Queue()
-            tr = Translator()
-            self._translator_thread(cfg, ev, tq, tr)
+            self._translator_thread(cfg, ev, tq)
             subtitle_seq = 0
 
             with MSS() as sct:
@@ -353,7 +343,7 @@ class Engine:
                             game, terms = self.glossary.for_exe(foreground_exe())
                             # لا تحذف الجمل المنتظرة: ترجمة Gemini قد تستغرق عدة ثوانٍ،
                             # وحذف الطابور هنا كان يُسقط كل جملة تصل أثناء ترجمة الجملة السابقة.
-                            tq.put((subtitle_seq, found, game, terms, 0.0))
+                            tq.put((subtitle_seq, found, game, terms, time.perf_counter()))
                             subtitle_seq += 1
                             recent_sent[normalized] = now
                             log(f"OCR subtitle queued ({tq.qsize()} waiting): {found}")
