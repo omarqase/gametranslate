@@ -570,9 +570,16 @@ class App:
                     self.running = False
                     self.btn.config(text="تشغيل الترجمة")
                 elif m[0] == "sub":
-                    self.sub_label.config(text=m[1], wraplength=self.overlay_screen_width - 40)
+                    max_text_width = self.overlay_screen_width - 56
+                    self.sub_label.config(text=m[1], wraplength=max_text_width)
+                    font_name = self.sub_label.cget("font")
+                    text_width = max(
+                        (int(self.sub_label.tk.call("font", "measure", font_name, line))
+                         for line in str(m[1]).splitlines()),
+                        default=1,
+                    )
+                    w = min(text_width, max_text_width) + 16
                     self.sub_label.update_idletasks()
-                    w = min(self.sub_label.winfo_reqwidth(), self.overlay_screen_width - 40)
                     h = self.sub_label.winfo_reqheight()
                     x = (self.overlay_screen_width - w) // 2
                     y = self.overlay_screen_height - h - 90
