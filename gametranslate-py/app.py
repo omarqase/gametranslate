@@ -22,7 +22,7 @@ CFG_PATH = DATA / "config.json"
 LOG_PATH = DATA / "log_py.txt"
 
 DEFAULTS = {
-    "deepseek_api_key": "",
+    "future_api_key": "",
     "model": "screen",
     "ocr_region": {"x": 0.0, "y": 0.62, "w": 1.0, "h": 0.38},
     "threads": 4,
@@ -44,7 +44,7 @@ def load_cfg():
     cfg = dict(DEFAULTS)
     try:
         stored = json.loads(CFG_PATH.read_text(encoding="utf-8"))
-        cfg["deepseek_api_key"] = stored.get("deepseek_api_key", "")
+        cfg["future_api_key"] = stored.get("future_api_key", "")
         cfg["model"] = "screen"
         cfg["ocr_region"] = stored.get("ocr_region", cfg["ocr_region"])
         adv = stored.get("advanced", {})
@@ -56,7 +56,7 @@ def load_cfg():
 
 
 def save_cfg(cfg):
-    data = {"deepseek_api_key": cfg["deepseek_api_key"], "model": "screen", "ocr_region": cfg.get("ocr_region", DEFAULTS["ocr_region"])}
+    data = {"future_api_key": cfg.get("future_api_key", ""), "model": "screen", "ocr_region": cfg.get("ocr_region", DEFAULTS["ocr_region"])}
     if cfg.get("_advanced"):
         data["advanced"] = cfg["_advanced"]
     try:
@@ -102,68 +102,115 @@ def foreground_exe():
         return ""
 
 
-# ---------------- الترجمة (DeepSeek Flash) ----------------
+# ---------------- الترجمة المحلية (OPUS-MT English -> Arabic) ----------------
 class Translator:
+    MODEL_REPO = "Unbakedcookie/live-translator-models"
+    MODEL_FILE = "opus-mt-en-ar.zip"
+    MODEL_REVISION = "50473df"
+
     def __init__(self):
         self.cache = {}
         self.last = ""
-        self.client = None
-        self.key = ""
+        self.model = None
+        self.tokenizer = None
         self.last_metrics = {}
 
-    def translate(self, key, game, terms, text, on_partial=None):
+    def load(self):
+        if self.model is not None:
+            return
+
+        import shutil
+        import zipfile
+        import ctranslate2
+        from huggingface_hub import hf_hub_download
+        from transformers import MarianTokenizer
+
+        models_dir = DATA / "models"
+        models_dir.mkdir(parents=True, exist_ok=True)
+        model_dir = models_dir / "opus-mt-en-ar"
+        model_bin = next(model_dir.rglob("model.bin"), None) if model_dir.exists() else None
+
+        if model_bin is None:
+            archive = hf_hub_download(
+                repo_id=self.MODEL_REPO,
+                filename=self.MODEL_FILE,
+                revision=self.MODEL_REVISION,
+                cache_dir=str(DATA / "hf_cache"),
+            )
+            extract_dir = models_dir / "opus-mt-en-ar-extract"
+            if extract_dir.exists():
+                shutil.rmtree(extract_dir)
+            extract_dir.mkdir(parents=True, exist_ok=True)
+
+            with zipfile.ZipFile(archive, "r") as zf:
+                root = extract_dir.resolve()
+                for member in zf.infolist():
+                    target = (extract_dir / member.filename).resolve()
+                    if target != root and root not in target.parents:
+                        raise RuntimeError("Invalid path inside translation model archive")
+                zf.extractall(extract_dir)
+
+            model_bin = next(extract_dir.rglob("model.bin"), None)
+            if model_bin is None:
+                raise RuntimeError("OPUS-MT archive does not contain model.bin")
+            source_dir = model_bin.parent
+            if model_dir.exists():
+                shutil.rmtree(model_dir)
+            shutil.copytree(source_dir, model_dir)
+            shutil.rmtree(extract_dir, ignore_errors=True)
+            model_bin = model_dir / "model.bin"
+
+        required = ("config.json", "model.bin", "vocab.json", "source.spm", "target.spm")
+        missing = [name for name in required if not (model_dir / name).is_file()]
+        if missing:
+            raise RuntimeError("ملفات نموذج OPUS-MT ناقصة: " + ", ".join(missing))
+
+        self.tokenizer = MarianTokenizer(
+            vocab=str(model_dir / "vocab.json"),
+            source_spm=str(model_dir / "source.spm"),
+            target_spm=str(model_dir / "target.spm"),
+        )
+        self.model = ctranslate2.Translator(
+            str(model_dir),
+            device="cpu",
+            compute_type="int8",
+            inter_threads=1,
+            intra_threads=max(1, min(4, os.cpu_count() or 2)),
+        )
+
+    def translate(self, game, terms, text):
         ck = game + "|" + text
         if ck in self.cache:
             return self.cache[ck]
-        if not key:
-            raise RuntimeError("أدخل مفتاح DeepSeek API أولاً")
 
-        from openai import OpenAI
-
-        if self.client is None or self.key != key:
-            self.client = OpenAI(
-                api_key=key,
-                base_url="https://api.deepseek.com",
-                timeout=8.0,
-                max_retries=0,
-            )
-            self.key = key
-
-        low = text.lower()
-        rel = [f"{k}={v}" for k, v in terms.items() if k.lower() in low]
-        system = (
-            "Translate this video-game subtitle into concise, natural Saudi-leaning colloquial Arabic (white Saudi dialect). "
-            "Use everyday Saudi wording such as وش، أبغى، تبي، الحين، مو، and عشان when they fit naturally. "
-            "Avoid formal MSA, Egyptian or Levantine wording, and literal translation. Preserve the full meaning, tone, humor, and sarcasm. "
-            "Keep names unchanged. Do not explain, add details, or merge subtitles. Return only the Arabic dialogue. "
-            f"Game: {game}. "
-            + ("Use these game terms consistently: " + ", ".join(rel) + ". " if rel else "")
-        )
+        if self.model is None or self.tokenizer is None:
+            self.load()
 
         request_started = time.perf_counter()
         try:
-            response = self.client.chat.completions.create(
-                model="deepseek-flash",
-                messages=[
-                    {"role": "system", "content": system},
-                    {"role": "user", "content": text},
-                ],
-                max_tokens=80,
-                stream=False,
-                extra_body={"thinking": {"type": "disabled"}},
+            input_ids = self.tokenizer.encode(text, add_special_tokens=True)
+            source_tokens = self.tokenizer.convert_ids_to_tokens(input_ids)
+            result = self.model.translate_batch(
+                [source_tokens],
+                beam_size=1,
+                max_decoding_length=128,
             )
-            out = response.choices[0].message.content or ""
+            target_tokens = result[0].hypotheses[0]
+            target_ids = self.tokenizer.convert_tokens_to_ids(target_tokens)
+            out = self.tokenizer.decode(target_ids, skip_special_tokens=True).strip()
         except Exception as e:
-            raise RuntimeError(f"DeepSeek API: {str(e)[:600]}") from e
+            raise RuntimeError(f"OPUS-MT local translation: {str(e)[:500]}") from e
 
         total_s = time.perf_counter() - request_started
-        self.last_metrics = {
-            "mode": "non-thinking",
-            "total_s": total_s,
-        }
-        out = out.strip()
+        self.last_metrics = {"mode": "local-int8-cpu", "total_s": total_s}
         if not out:
-            raise RuntimeError("Gemini أعاد ترجمة فارغة")
+            raise RuntimeError("نموذج OPUS-MT أعاد ترجمة فارغة")
+
+        # Apply game glossary only when an English term remains untranslated.
+        for source, target in sorted(terms.items(), key=lambda item: len(item[0]), reverse=True):
+            pattern = re.compile(rf"(?<!\\w){re.escape(source)}(?!\\w)", re.IGNORECASE)
+            out = pattern.sub(target, out)
+
         self.cache[ck] = out
         if len(self.cache) > 300:
             self.cache.clear()
@@ -190,53 +237,44 @@ class Engine:
 
     def _translator_thread(self, cfg, ev, tq):
         show = cfg["show_seconds"]
-        result_lock = threading.Lock()
-        completed = {}
-        next_to_show = [0]
+        tr = Translator()
+        self.status("جاري تجهيز نموذج الترجمة المحلي...")
+        load_started = time.perf_counter()
+        try:
+            tr.load()
+            log(f"OPUS-MT local model ready in {time.perf_counter() - load_started:.2f}s")
+        except Exception as e:
+            log(f"local model load error: {traceback.format_exc()}")
+            self.status(f"تعذر تجهيز نموذج الترجمة: {e}")
+            self.ui_q.put(("stopped",))
+            ev.set()
+            return
 
-        def tr_worker(worker_id):
-            # Each worker owns its client and metrics; sharing one Translator
-            # caused concurrent requests to overwrite each other's measurements.
-            tr = Translator()
-            while not ev.is_set():
-                try:
-                    seq, text, game, terms, ocr_s = tq.get(timeout=0.2)
-                except queue.Empty:
-                    continue
-                queued_at = ocr_s
-                queue_wait_s = max(0.0, time.perf_counter() - queued_at) if queued_at else 0.0
-                t1 = time.perf_counter()
-                try:
-                    # Do not stream partial results from concurrent workers:
-                    # completed subtitles are displayed in their original order.
-                    ar = tr.translate(cfg["deepseek_api_key"], game, terms, text, None)
-                    tr_s = time.perf_counter() - t1
-                    metrics = tr.last_metrics
-                    log(
-                        f"DeepSeek worker={worker_id} mode={metrics.get('mode', 'unknown')} "
-                        f"queue={queue_wait_s:.2f}s "
-                        f"api={metrics.get('total_s', tr_s):.2f}s: {ar}"
-                    )
-                    result = ar
-                except Exception as e:
-                    tr_s = time.perf_counter() - t1
-                    log(f"translate error: {e}")
-                    result = "(تعذرت الترجمة) " + text
+        while not ev.is_set():
+            try:
+                seq, text, game, terms, queued_at = tq.get(timeout=0.2)
+            except queue.Empty:
+                continue
 
-                # Two requests can finish in either order. Buffer results and
-                # release them to the overlay strictly in subtitle order.
-                with result_lock:
-                    completed[seq] = result
-                    while next_to_show[0] in completed:
-                        ready = completed.pop(next_to_show[0])
-                        self.ui_q.put(("sub", ready, show))
-                        next_to_show[0] += 1
-                self.status(f"شغّال ✓ | آخر ترجمة {tr_s:.1f}ث")
+            queue_wait_s = max(0.0, time.perf_counter() - queued_at) if queued_at else 0.0
+            t1 = time.perf_counter()
+            try:
+                ar = tr.translate(game, terms, text)
+                tr_s = time.perf_counter() - t1
+                metrics = tr.last_metrics
+                log(
+                    f"OPUS-MT worker=1 mode={metrics.get('mode', 'local')} "
+                    f"queue={queue_wait_s:.2f}s "
+                    f"translate={metrics.get('total_s', tr_s):.3f}s: {ar}"
+                )
+                result = ar
+            except Exception as e:
+                tr_s = time.perf_counter() - t1
+                log(f"local translate error: {e}")
+                result = "(تعذرت الترجمة) " + text
 
-        for worker_id in range(3):
-            threading.Thread(target=tr_worker, args=(worker_id + 1,), daemon=True).start()
-
-
+            self.ui_q.put(("sub", result, show))
+            self.status(f"شغّال ✓ | آخر ترجمة {tr_s:.2f}ث")
 
     def _run_screen(self, cfg, ev):
         try:
@@ -334,7 +372,7 @@ class Engine:
                         )
                         if stable_count >= 2 and normalized not in recent_sent and not near_duplicate:
                             game, terms = self.glossary.for_exe(foreground_exe())
-                            # لا تحذف الجمل المنتظرة: ترجمة Gemini قد تستغرق عدة ثوانٍ،
+                            # لا تحذف الجمل المنتظرة: ترجمة OPUS-MT قد تستغرق عدة ثوانٍ،
                             # وحذف الطابور هنا كان يُسقط كل جملة تصل أثناء ترجمة الجملة السابقة.
                             tq.put((subtitle_seq, found, game, terms, time.perf_counter()))
                             subtitle_seq += 1
@@ -364,10 +402,6 @@ class Engine:
             log("screen OCR worker ended")
 
     def _run(self, cfg, ev):
-        if not cfg.get("deepseek_api_key"):
-            self.status("أدخل مفتاح Gemini API أولاً")
-            self.ui_q.put(("stopped",))
-            return
         self._run_screen(cfg, ev)
 
 
@@ -402,12 +436,13 @@ class App:
         r.resizable(False, False)
         f = ("Segoe UI", 11)
 
-        tk.Label(r, text=":مفتاح DeepSeek API", font=f, anchor="e").pack(fill="x", padx=20, pady=(15, 2))
-        self.key_var = tk.StringVar(value=self.cfg["deepseek_api_key"])
+        tk.Label(r, text=":مفتاح API (قريباً)", font=f, anchor="e").pack(fill="x", padx=20, pady=(15, 2))
+        self.key_var = tk.StringVar(value=self.cfg.get("future_api_key", ""))
         self.key_var.trace_add("write", self.save_settings)
         tk.Entry(r, textvariable=self.key_var, show="*", font=f).pack(fill="x", padx=20)
 
-        tk.Label(r, text="مصدر الترجمة: قراءة النص المكتوب داخل اللعبة (OCR)", font=f, anchor="e").pack(fill="x", padx=20, pady=(10, 4))
+        tk.Label(r, text="محرك الترجمة: OPUS-MT محلي (English → Arabic)", font=f, anchor="e").pack(fill="x", padx=20, pady=(10, 4))
+        tk.Label(r, text="مصدر الترجمة: قراءة النص المكتوب داخل اللعبة (OCR)", font=f, anchor="e").pack(fill="x", padx=20, pady=(4, 4))
         self.area_btn = tk.Button(r, text="تحديد منطقة الترجمة على الشاشة", font=f, command=self.select_ocr_region)
         self.area_btn.pack(fill="x", padx=20, pady=4)
 
@@ -493,7 +528,7 @@ class App:
         win.focus_force()
 
     def save_settings(self, *_):
-        self.cfg["deepseek_api_key"] = self.key_var.get().strip()
+        self.cfg["future_api_key"] = self.key_var.get().strip()
         self.cfg["model"] = "screen"
         save_cfg(self.cfg)
 
