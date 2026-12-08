@@ -428,6 +428,7 @@ def make_clickthrough(win):
         hwnd = u.GetAncestor(win.winfo_id(), 2)
         style = u.GetWindowLongW(hwnd, -20)
         u.SetWindowLongW(hwnd, -20, style | 0x80000 | 0x20 | 0x80 | 0x08000000)
+        u.SetWindowDisplayAffinity(hwnd, 0x00000011)
     except Exception as e:
         log(f"clickthrough failed: {e}")
 
@@ -472,11 +473,12 @@ class App:
         o.attributes("-alpha", 0.85)
         o.configure(bg="black")
         sw, sh = r.winfo_screenwidth(), r.winfo_screenheight()
-        w, h = int(sw * 0.7), 150
-        o.geometry(f"{w}x{h}+{(sw - w) // 2}+{sh - h - 90}")
+        self.overlay_screen_width = sw
+        self.overlay_screen_height = sh
+        o.geometry(f"1x1+{sw // 2}+{sh - 90}")
         self.sub_label = tk.Label(o, text="", fg="white", bg="black", font=("Segoe UI", 24, "bold"),
-                                  wraplength=w - 40, justify="right", anchor="e")
-        self.sub_label.pack(fill="both", expand=True, padx=20, pady=8)
+                                  wraplength=sw - 40, justify="right", anchor="e")
+        self.sub_label.pack(padx=8, pady=3)
         o.withdraw()
 
         r.protocol("WM_DELETE_WINDOW", self.close)
@@ -568,7 +570,13 @@ class App:
                     self.running = False
                     self.btn.config(text="تشغيل الترجمة")
                 elif m[0] == "sub":
-                    self.sub_label.config(text=m[1])
+                    self.sub_label.config(text=m[1], wraplength=self.overlay_screen_width - 40)
+                    self.sub_label.update_idletasks()
+                    w = min(self.sub_label.winfo_reqwidth(), self.overlay_screen_width - 40)
+                    h = self.sub_label.winfo_reqheight()
+                    x = (self.overlay_screen_width - w) // 2
+                    y = self.overlay_screen_height - h - 90
+                    self.overlay.geometry(f"{w}x{h}+{x}+{y}")
                     self.overlay.deiconify()
                     self.overlay.attributes("-topmost", True)
                     self.overlay.lift()
