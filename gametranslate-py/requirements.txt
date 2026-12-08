@@ -4,4 +4,7 @@ rapidocr
 onnxruntime
 mss
 opencv-python-headless
-openai
+ctranslate2
+transformers>=4.40,<5
+sentencepiece
+huggingface_hub
