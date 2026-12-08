@@ -193,7 +193,7 @@ class Translator:
                 max_decoding_length=128,
             )
             target_tokens = result[0].hypotheses[0]
-            out = self.target_spm.decode(target_tokens).strip()
+            out = self.target_spm.decode_pieces(target_tokens).strip()
         except Exception as e:
             raise RuntimeError(f"OPUS-MT local translation: {str(e)[:500]}") from e
 
