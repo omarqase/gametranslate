@@ -22,7 +22,7 @@ CFG_PATH = DATA / "config.json"
 LOG_PATH = DATA / "log_py.txt"
 
 DEFAULTS = {
-    "gemini_api_key": "",
+    "deepseek_api_key": "",
     "model": "screen",
     "ocr_region": {"x": 0.0, "y": 0.62, "w": 1.0, "h": 0.38},
     "threads": 4,
@@ -44,7 +44,7 @@ def load_cfg():
     cfg = dict(DEFAULTS)
     try:
         stored = json.loads(CFG_PATH.read_text(encoding="utf-8"))
-        cfg["gemini_api_key"] = stored.get("gemini_api_key", "")
+        cfg["deepseek_api_key"] = stored.get("deepseek_api_key", "")
         cfg["model"] = "screen"
         cfg["ocr_region"] = stored.get("ocr_region", cfg["ocr_region"])
         adv = stored.get("advanced", {})
@@ -56,7 +56,7 @@ def load_cfg():
 
 
 def save_cfg(cfg):
-    data = {"gemini_api_key": cfg["gemini_api_key"], "model": "screen", "ocr_region": cfg.get("ocr_region", DEFAULTS["ocr_region"])}
+    data = {"deepseek_api_key": cfg["deepseek_api_key"], "model": "screen", "ocr_region": cfg.get("ocr_region", DEFAULTS["ocr_region"])}
     if cfg.get("_advanced"):
         data["advanced"] = cfg["_advanced"]
     try:
@@ -102,7 +102,7 @@ def foreground_exe():
         return ""
 
 
-# ---------------- الترجمة (Gemini Flash-Lite) ----------------
+# ---------------- الترجمة (DeepSeek Flash) ----------------
 class Translator:
     def __init__(self):
         self.cache = {}
@@ -116,13 +116,17 @@ class Translator:
         if ck in self.cache:
             return self.cache[ck]
         if not key:
-            raise RuntimeError("أدخل مفتاح Gemini API أولاً")
+            raise RuntimeError("أدخل مفتاح DeepSeek API أولاً")
 
-        from google import genai
-        from google.genai import types
+        from openai import OpenAI
 
         if self.client is None or self.key != key:
-            self.client = genai.Client(api_key=key)
+            self.client = OpenAI(
+                api_key=key,
+                base_url="https://api.deepseek.com",
+                timeout=8.0,
+                max_retries=0,
+            )
             self.key = key
 
         low = text.lower()
@@ -136,33 +140,25 @@ class Translator:
             + ("Use these game terms consistently: " + ", ".join(rel) + ". " if rel else "")
         )
 
-        out = ""
-        # This application displays completed subtitles, so streaming adds no
-        # visible benefit. Use one consistent request path for reliable metrics.
-        mode = "nonstream"
         request_started = time.perf_counter()
-        first_token_s = None
         try:
-            request_config = types.GenerateContentConfig(
-                system_instruction=system,
-                max_output_tokens=72,
-                thinking_config=types.ThinkingConfig(
-                    thinking_level=types.ThinkingLevel.MINIMAL,
-                ),
+            response = self.client.chat.completions.create(
+                model="deepseek-flash",
+                messages=[
+                    {"role": "system", "content": system},
+                    {"role": "user", "content": text},
+                ],
+                max_tokens=80,
+                stream=False,
+                extra_body={"thinking": {"type": "disabled"}},
             )
-            response = self.client.models.generate_content(
-                model="gemini-3.5-flash-lite",
-                contents=text,
-                config=request_config,
-            )
-            out = getattr(response, "text", None) or ""
+            out = response.choices[0].message.content or ""
         except Exception as e:
-            raise RuntimeError(f"Gemini API: {str(e)[:600]}") from e
+            raise RuntimeError(f"DeepSeek API: {str(e)[:600]}") from e
 
         total_s = time.perf_counter() - request_started
         self.last_metrics = {
-            "mode": mode,
-            "first_token_s": first_token_s,
+            "mode": "non-thinking",
             "total_s": total_s,
         }
         out = out.strip()
@@ -213,7 +209,7 @@ class Engine:
                 try:
                     # Do not stream partial results from concurrent workers:
                     # completed subtitles are displayed in their original order.
-                    ar = tr.translate(cfg["gemini_api_key"], game, terms, text, None)
+                    ar = tr.translate(cfg["deepseek_api_key"], game, terms, text, None)
                     tr_s = time.perf_counter() - t1
                     metrics = tr.last_metrics
                     log(
@@ -368,7 +364,7 @@ class Engine:
             log("screen OCR worker ended")
 
     def _run(self, cfg, ev):
-        if not cfg.get("gemini_api_key"):
+        if not cfg.get("deepseek_api_key"):
             self.status("أدخل مفتاح Gemini API أولاً")
             self.ui_q.put(("stopped",))
             return
@@ -406,8 +402,8 @@ class App:
         r.resizable(False, False)
         f = ("Segoe UI", 11)
 
-        tk.Label(r, text=":مفتاح Gemini API", font=f, anchor="e").pack(fill="x", padx=20, pady=(15, 2))
-        self.key_var = tk.StringVar(value=self.cfg["gemini_api_key"])
+        tk.Label(r, text=":مفتاح DeepSeek API", font=f, anchor="e").pack(fill="x", padx=20, pady=(15, 2))
+        self.key_var = tk.StringVar(value=self.cfg["deepseek_api_key"])
         self.key_var.trace_add("write", self.save_settings)
         tk.Entry(r, textvariable=self.key_var, show="*", font=f).pack(fill="x", padx=20)
 
@@ -497,7 +493,7 @@ class App:
         win.focus_force()
 
     def save_settings(self, *_):
-        self.cfg["gemini_api_key"] = self.key_var.get().strip()
+        self.cfg["deepseek_api_key"] = self.key_var.get().strip()
         self.cfg["model"] = "screen"
         save_cfg(self.cfg)
 
