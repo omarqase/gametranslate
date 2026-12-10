@@ -475,10 +475,14 @@ class App:
         sw, sh = r.winfo_screenwidth(), r.winfo_screenheight()
         self.overlay_screen_width = sw
         self.overlay_screen_height = sh
-        o.geometry(f"1x1+{sw // 2}+{sh - 90}")
+        self.overlay_width = int(sw * 0.50)
+        self.overlay_height = int(sh * 0.40)
+        self.overlay_x = (sw - self.overlay_width) // 2
+        self.overlay_y = sh - self.overlay_height
+        o.geometry(f"{self.overlay_width}x{self.overlay_height}+{self.overlay_x}+{self.overlay_y}")
         self.sub_label = tk.Label(o, text="", fg="white", bg="black", font=("Segoe UI", 24, "bold"),
-                                  wraplength=sw - 40, justify="right", anchor="e")
-        self.sub_label.pack(padx=8, pady=3)
+                                  wraplength=self.overlay_width - 16, justify="center", anchor="s")
+        self.sub_label.pack(fill="both", expand=True, padx=8, pady=3)
         o.withdraw()
 
         r.protocol("WM_DELETE_WINDOW", self.close)
@@ -570,20 +574,10 @@ class App:
                     self.running = False
                     self.btn.config(text="تشغيل الترجمة")
                 elif m[0] == "sub":
-                    max_text_width = self.overlay_screen_width - 56
-                    self.sub_label.config(text=m[1], wraplength=max_text_width)
-                    font_name = self.sub_label.cget("font")
-                    text_width = max(
-                        (int(self.sub_label.tk.call("font", "measure", font_name, line))
-                         for line in str(m[1]).splitlines()),
-                        default=1,
+                    self.sub_label.config(text=m[1], wraplength=self.overlay_width - 16)
+                    self.overlay.geometry(
+                        f"{self.overlay_width}x{self.overlay_height}+{self.overlay_x}+{self.overlay_y}"
                     )
-                    w = min(text_width, max_text_width) + 16
-                    self.sub_label.update_idletasks()
-                    h = self.sub_label.winfo_reqheight()
-                    x = (self.overlay_screen_width - w) // 2
-                    y = self.overlay_screen_height - h - 90
-                    self.overlay.geometry(f"{w}x{h}+{x}+{y}")
                     self.overlay.deiconify()
                     self.overlay.attributes("-topmost", True)
                     self.overlay.lift()
