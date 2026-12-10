@@ -388,8 +388,10 @@ class Engine:
                             continue
                         if re.search(
                             r"type here to search|partly sunny|search the web|"
-                            r"\b(subscribe|subscribers|up next|autoplay|reply|forward|"
+                            r"^\s*(subscribe|subscribers|up next|autoplay|reply|forward|"
                             r"comments?|share|like|notification|sign in|log in)\b|"
+                            r"subscribe\s+\d[\d.,kmb]*\s+subscribers|"
+                            r"up next\s+autoplay|reply\s+forward|"
                             r"\b\d+\s*(seconds?|minutes?|hours?)\s+ago\b|"
                             r"can't reach this|make sure the web address|ok cancel",
                             line,
