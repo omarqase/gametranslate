@@ -303,7 +303,7 @@ class Engine:
             # Poll subtitles frequently; the wait below is only the remaining interval
             # after OCR finishes, not an extra delay added on top of OCR processing.
             interval = 0.16
-            tq = queue.Queue()
+            tq = queue.Queue(maxsize=1)
             translator_ready = threading.Event()
             subtitle_seq = 0
 
@@ -372,12 +372,18 @@ class Engine:
                         if not line or score < 0.45:
                             continue
 
-                        # Ignore OCR noise such as repeated slashes, UI lines, and symbols.
+                        # Reject desktop/UI text and OCR garbage before it reaches OPUS-MT.
+                        if len(line) > 140 or any(ch.isalpha() and not ch.isascii() for ch in line):
+                            continue
+                        if re.search(r"(https?://|www\\.|[a-z0-9-]+\\.(com|net|org|io)\\b)", line, re.IGNORECASE):
+                            continue
+                        if re.search(r"type here to search|partly sunny|search the web", line, re.IGNORECASE):
+                            continue
                         letters = re.findall(r"[A-Za-z]", line)
                         words = re.findall(r"[A-Za-z]{2,}", line)
                         if len(letters) < 2 or not words:
                             continue
-                        if len(letters) / max(1, len(re.sub(r"\s", "", line))) < 0.45:
+                        if len(letters) / max(1, len(re.sub(r"\\s", "", line))) < 0.55:
                             continue
 
                         lines.append(line)
@@ -400,7 +406,16 @@ class Engine:
                         if stable_count >= 2 and normalized not in recent_sent and not near_duplicate:
                             # لا تحذف الجمل المنتظرة: ترجمة OPUS-MT قد تستغرق عدة ثوانٍ،
                             # وحذف الطابور هنا كان يُسقط كل جملة تصل أثناء ترجمة الجملة السابقة.
-                            tq.put((subtitle_seq, found, game, terms, time.perf_counter()))
+                            item = (subtitle_seq, found, game, terms, time.perf_counter())
+                            # Keep only the newest pending subtitle; avoid stale translation backlog.
+                            try:
+                                tq.put_nowait(item)
+                            except queue.Full:
+                                try:
+                                    tq.get_nowait()
+                                except queue.Empty:
+                                    pass
+                                tq.put_nowait(item)
                             subtitle_seq += 1
                             recent_sent[normalized] = now
                             log(f"OCR subtitle queued ({tq.qsize()} waiting): {found}")
@@ -493,7 +508,7 @@ class App:
         o.geometry(f"{self.overlay_width}x{self.overlay_height}+{self.overlay_x}+{self.overlay_y}")
         self.sub_label = tk.Label(o, text="", fg="white", bg="black", font=("Segoe UI", 24, "bold"),
                                   wraplength=self.overlay_width - 16, justify="center", anchor="s")
-        self.sub_label.pack(side="bottom", padx=8, pady=3)
+        self.sub_label.pack(side="bottom", padx=8, pady=(0, 24))
         o.withdraw()
 
         r.protocol("WM_DELETE_WINDOW", self.close)
