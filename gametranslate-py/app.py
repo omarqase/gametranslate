@@ -493,7 +493,7 @@ class App:
         o.geometry(f"{self.overlay_width}x{self.overlay_height}+{self.overlay_x}+{self.overlay_y}")
         self.sub_label = tk.Label(o, text="", fg="white", bg="black", font=("Segoe UI", 24, "bold"),
                                   wraplength=self.overlay_width - 16, justify="center", anchor="s")
-        self.sub_label.pack(anchor="s", padx=8, pady=3)
+        self.sub_label.pack(side="bottom", padx=8, pady=3)
         o.withdraw()
 
         r.protocol("WM_DELETE_WINDOW", self.close)
