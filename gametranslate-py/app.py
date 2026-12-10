@@ -369,8 +369,18 @@ class Engine:
                     for i, line in enumerate(texts):
                         score = float(scores[i]) if i < len(scores) else 1.0
                         line = re.sub(r"\s+", " ", str(line)).strip()
-                        if line and score >= 0.38:
-                            lines.append(line)
+                        if not line or score < 0.45:
+                            continue
+
+                        # Ignore OCR noise such as repeated slashes, UI lines, and symbols.
+                        letters = re.findall(r"[A-Za-z]", line)
+                        words = re.findall(r"[A-Za-z]{2,}", line)
+                        if len(letters) < 2 or not words:
+                            continue
+                        if len(letters) / max(1, len(re.sub(r"\s", "", line))) < 0.45:
+                            continue
+
+                        lines.append(line)
                     found = " ".join(lines).strip()
                     normalized = re.sub(r"[^a-z0-9']+", " ", found.lower()).strip()
 
