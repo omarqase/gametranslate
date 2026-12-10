@@ -305,9 +305,7 @@ class Engine:
             interval = 0.16
             tq = queue.Queue()
             translator_ready = threading.Event()
-            translator_started = False
             subtitle_seq = 0
-            was_in_game = False
 
             with MSS() as sct:
                 monitor = sct.primary_monitor
@@ -325,7 +323,6 @@ class Engine:
                     "height": max(1, min(height, monitor_top + monitor_height - top)),
                 }
                 log(f"OCR region: {region}")
-                self.status("بانتظار تشغيل لعبة مدعومة...")
                 candidate = ""
                 stable_count = 0
                 recent_sent = {}
@@ -333,40 +330,24 @@ class Engine:
                 ocr_time_total = 0.0
                 ocr_time_count = 0
 
+                self.status("جاري تجهيز نموذج الترجمة المحلي...")
+                threading.Thread(
+                    target=self._translator_thread,
+                    args=(cfg, ev, tq, translator_ready),
+                    daemon=True,
+                ).start()
+                while not translator_ready.wait(0.1):
+                    if ev.is_set():
+                        return
+                if ev.is_set():
+                    return
+                self.status("المترجم جاهز ✓ | قراءة النص من الشاشة")
+
                 while not ev.is_set():
                     started = time.perf_counter()
 
                     exe = foreground_exe()
                     game, terms = self.glossary.for_exe(exe)
-                    in_game = game != "غير معروفة"
-
-                    if not in_game:
-                        candidate = ""
-                        stable_count = 0
-                        if was_in_game:
-                            self.ui_q.put(("hide",))
-                            self.status("بانتظار تشغيل لعبة مدعومة...")
-                        was_in_game = False
-                        ev.wait(0.25)
-                        continue
-
-                    if not was_in_game:
-                        self.status(f"تم اكتشاف لعبة: {game} | جاري تجهيز المترجم...")
-                        was_in_game = True
-
-                    if not translator_started:
-                        threading.Thread(
-                            target=self._translator_thread,
-                            args=(cfg, ev, tq, translator_ready),
-                            daemon=True,
-                        ).start()
-                        translator_started = True
-                        while not translator_ready.wait(0.1):
-                            if ev.is_set():
-                                return
-                        if ev.is_set():
-                            return
-                        self.status(f"المترجم جاهز ✓ | {game}")
 
                     shot = sct.grab(region)
                     frame = np.asarray(shot)
