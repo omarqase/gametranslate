@@ -27,7 +27,7 @@ LOG_PATH = DATA / "log_py.txt"
 DEFAULTS = {
     "future_api_key": "",
     "model": "screen",
-    "ocr_region": {"x": 0.0, "y": 0.62, "w": 1.0, "h": 0.38},
+    "ocr_region": {"x": 0.0, "y": 0.60, "w": 1.0, "h": 0.40},
     "threads": 4,
     "vad_threshold": 0.01,
     "silence_ms": 250,
@@ -123,7 +123,6 @@ class Translator:
         if self.model is not None:
             return
 
-        load_started = time.perf_counter()
         import shutil
         import zipfile
         import ctranslate2
@@ -131,7 +130,6 @@ class Translator:
         from huggingface_hub.utils import disable_progress_bars
         disable_progress_bars()
         import sentencepiece as spm
-        log(f"OPUS-MT imports ready in {time.perf_counter() - load_started:.2f}s")
 
         models_dir = DATA / "models"
         models_dir.mkdir(parents=True, exist_ok=True)
@@ -139,15 +137,12 @@ class Translator:
         model_bin = next(model_dir.rglob("model.bin"), None) if model_dir.exists() else None
 
         if model_bin is None:
-            stage_started = time.perf_counter()
             archive = hf_hub_download(
                 repo_id=self.MODEL_REPO,
                 filename=self.MODEL_FILE,
                 revision=self.MODEL_REVISION,
                 cache_dir=str(DATA / "hf_cache"),
             )
-            log(f"OPUS-MT archive download/cache ready in {time.perf_counter() - stage_started:.2f}s")
-            stage_started = time.perf_counter()
             extract_dir = models_dir / "opus-mt-en-ar-extract"
             if extract_dir.exists():
                 shutil.rmtree(extract_dir)
@@ -170,11 +165,7 @@ class Translator:
             shutil.move(str(source_dir), str(model_dir))
             shutil.rmtree(extract_dir, ignore_errors=True)
             model_bin = model_dir / "model.bin"
-            log(f"OPUS-MT archive extraction/install in {time.perf_counter() - stage_started:.2f}s")
-        else:
-            log("OPUS-MT model files already extracted; skipping download/extraction")
 
-        stage_started = time.perf_counter()
         required = ("config.json", "model.bin", "shared_vocabulary.json", "source.spm", "target.spm")
         missing = [name for name in required if not (model_dir / name).is_file()]
         if missing:
@@ -182,8 +173,6 @@ class Translator:
 
         self.source_spm = spm.SentencePieceProcessor(model_file=str(model_dir / "source.spm"))
         self.target_spm = spm.SentencePieceProcessor(model_file=str(model_dir / "target.spm"))
-        log(f"OPUS-MT SentencePiece ready in {time.perf_counter() - stage_started:.2f}s")
-        stage_started = time.perf_counter()
         self.model = ctranslate2.Translator(
             str(model_dir),
             device="cpu",
@@ -191,8 +180,6 @@ class Translator:
             inter_threads=1,
             intra_threads=max(1, min(4, os.cpu_count() or 2)),
         )
-        log(f"OPUS-MT CTranslate2 model initialized in {time.perf_counter() - stage_started:.2f}s")
-        log(f"OPUS-MT total load time {time.perf_counter() - load_started:.2f}s")
 
     def translate(self, game, terms, text):
         ck = game + "|" + text
@@ -312,7 +299,7 @@ class Engine:
                 "EngineConfig.onnxruntime.inter_op_num_threads": 1,
                 "EngineConfig.onnxruntime.enable_cpu_mem_arena": True,
             })
-            monitor_region = cfg.get("ocr_region", DEFAULTS["ocr_region"])
+            monitor_region = DEFAULTS["ocr_region"]
             # Poll subtitles frequently; the wait below is only the remaining interval
             # after OCR finishes, not an extra delay added on top of OCR processing.
             interval = 0.16
@@ -327,9 +314,9 @@ class Engine:
                 monitor_width = int(monitor["width"])
                 monitor_height = int(monitor["height"])
                 left = monitor_left + int(monitor_width * float(monitor_region.get("x", 0)))
-                top = monitor_top + int(monitor_height * float(monitor_region.get("y", 0.62)))
+                top = monitor_top + int(monitor_height * float(monitor_region.get("y", 0.60)))
                 width = max(100, int(monitor_width * float(monitor_region.get("w", 1))))
-                height = max(70, int(monitor_height * float(monitor_region.get("h", 0.38))))
+                height = max(70, int(monitor_height * float(monitor_region.get("h", 0.40))))
                 region = {
                     "left": left, "top": top,
                     "width": max(1, min(width, monitor_left + monitor_width - left)),
@@ -343,14 +330,18 @@ class Engine:
                 ocr_time_total = 0.0
                 ocr_time_count = 0
 
-                self.status("قارئ الشاشة يعمل؛ جاري تجهيز نموذج الترجمة بالخلفية...")
+                self.status("جاري تجهيز نموذج الترجمة المحلي...")
                 threading.Thread(
                     target=self._translator_thread,
                     args=(cfg, ev, tq, translator_ready),
                     daemon=True,
                 ).start()
-                candidate_changed_at = 0.0
-                self.status("قراءة النص من الشاشة | تجهيز المترجم بالخلفية")
+                while not translator_ready.wait(0.1):
+                    if ev.is_set():
+                        return
+                if ev.is_set():
+                    return
+                self.status("المترجم جاهز ✓ | قراءة النص من الشاشة")
 
                 while not ev.is_set():
                     started = time.perf_counter()
@@ -384,25 +375,15 @@ class Engine:
                         # Reject desktop/UI text and OCR garbage before it reaches OPUS-MT.
                         if len(line) > 140 or any(ch.isalpha() and not ch.isascii() for ch in line):
                             continue
-                        if re.search(r"(https?://|www\.|[a-z0-9-]+\.(com|net|org|io)\b)", line, re.IGNORECASE):
+                        if re.search(r"(https?://|www\\.|[a-z0-9-]+\\.(com|net|org|io)\\b)", line, re.IGNORECASE):
                             continue
-                        if re.search(
-                            r"type here to search|partly sunny|search the web|"
-                            r"^\s*(subscribe|subscribers|up next|autoplay|reply|forward|"
-                            r"comments?|share|like|notification|sign in|log in)\b|"
-                            r"subscribe\s+\d[\d.,kmb]*\s+subscribers|"
-                            r"up next\s+autoplay|reply\s+forward|"
-                            r"\b\d+\s*(seconds?|minutes?|hours?)\s+ago\b|"
-                            r"can't reach this|make sure the web address|ok cancel",
-                            line,
-                            re.IGNORECASE,
-                        ):
+                        if re.search(r"type here to search|partly sunny|search the web", line, re.IGNORECASE):
                             continue
                         letters = re.findall(r"[A-Za-z]", line)
                         words = re.findall(r"[A-Za-z]{2,}", line)
                         if len(letters) < 2 or not words:
                             continue
-                        if len(letters) / max(1, len(re.sub(r"\s", "", line))) < 0.55:
+                        if len(letters) / max(1, len(re.sub(r"\\s", "", line))) < 0.55:
                             continue
 
                         lines.append(line)
@@ -410,13 +391,11 @@ class Engine:
                     normalized = re.sub(r"[^a-z0-9']+", " ", found.lower()).strip()
 
                     if normalized and len(normalized) >= 3:
-                        now_perf = time.perf_counter()
                         if normalized == candidate:
                             stable_count += 1
                         else:
                             candidate = normalized
                             stable_count = 1
-                            candidate_changed_at = now_perf
 
                         now = time.time()
                         recent_sent = {k: v for k, v in recent_sent.items() if now - v < 45}
@@ -424,11 +403,11 @@ class Engine:
                             difflib.SequenceMatcher(None, normalized, old).ratio() >= 0.97
                             for old in recent_sent
                         )
-                        # Wait until the subtitle stops changing; avoid translating every partial word.
-                        settled = now_perf - candidate_changed_at >= 0.65
-                        if stable_count >= 2 and settled and normalized not in recent_sent and not near_duplicate:
+                        if stable_count >= 2 and normalized not in recent_sent and not near_duplicate:
+                            # لا تحذف الجمل المنتظرة: ترجمة OPUS-MT قد تستغرق عدة ثوانٍ،
+                            # وحذف الطابور هنا كان يُسقط كل جملة تصل أثناء ترجمة الجملة السابقة.
                             item = (subtitle_seq, found, game, terms, time.perf_counter())
-                            # Keep only the newest pending subtitle while the model is loading/busy.
+                            # Keep only the newest pending subtitle; avoid stale translation backlog.
                             try:
                                 tq.put_nowait(item)
                             except queue.Full:
@@ -443,7 +422,6 @@ class Engine:
                     else:
                         candidate = ""
                         stable_count = 0
-                        candidate_changed_at = 0.0
 
                     if time.time() - last_status >= 10:
                         avg_ocr_ms = (ocr_time_total / max(1, ocr_time_count)) * 1000
