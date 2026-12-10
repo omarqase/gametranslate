@@ -479,17 +479,11 @@ class App:
 
         tk.Label(r, text="محرك الترجمة: OPUS-MT محلي (English → Arabic)", font=f, anchor="e").pack(fill="x", padx=20, pady=(10, 4))
         tk.Label(r, text="مصدر الترجمة: قراءة النص المكتوب داخل اللعبة (OCR)", font=f, anchor="e").pack(fill="x", padx=20, pady=(4, 4))
-        self.area_btn = tk.Button(r, text="تحديد منطقة التقاط النص داخل اللعبة", font=f, command=self.select_ocr_region)
-        self.area_btn.pack(fill="x", padx=20, pady=4)
-
         self.btn = tk.Button(r, text="تشغيل الترجمة", font=("Segoe UI", 13, "bold"), command=self.toggle, height=2)
         self.btn.pack(fill="x", padx=20, pady=10)
 
         self.status_var = tk.StringVar(value="الحالة: متوقف")
         tk.Label(r, textvariable=self.status_var, font=f, wraplength=400, justify="right", anchor="e").pack(fill="x", padx=20)
-        tk.Label(r, text="حدّد مكان الترجمة مرة واحدة. يعمل أفضل مع Borderless Windowed.",
-                 font=("Segoe UI", 9), wraplength=400, justify="right", anchor="e", fg="#555").pack(fill="x", padx=20, pady=(10, 0))
-
         # نافذة الترجمة
         o = self.overlay = tk.Toplevel(r)
         o.overrideredirect(True)
@@ -512,61 +506,6 @@ class App:
         r.protocol("WM_DELETE_WINDOW", self.close)
         r.after(100, self.poll)
 
-
-    def select_ocr_region(self):
-        if self.running:
-            self.status_var.set("أوقف الترجمة أولاً لتحديد المنطقة")
-            return
-        self.root.withdraw()
-        sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
-        win = tk.Toplevel(self.root)
-        win.overrideredirect(True)
-        win.attributes("-topmost", True)
-        win.attributes("-alpha", 0.28)
-        win.configure(bg="black")
-        win.geometry(f"{sw}x{sh}+0+0")
-        canvas = tk.Canvas(win, bg="black", highlightthickness=0, cursor="cross")
-        canvas.pack(fill="both", expand=True)
-        canvas.create_text(24, 24, anchor="nw", fill="white",
-                           text="اسحب بالماوس لتحديد مكان التقاط نص اللعبة — ESC للإلغاء",
-                           font=("Segoe UI", 16, "bold"))
-        state = {"x": 0, "y": 0, "rect": None}
-
-        def start(event):
-            state["x"], state["y"] = event.x, event.y
-            if state["rect"]:
-                canvas.delete(state["rect"])
-            state["rect"] = canvas.create_rectangle(event.x, event.y, event.x, event.y,
-                                                     outline="#00ff66", width=3)
-
-        def move(event):
-            if state["rect"]:
-                canvas.coords(state["rect"], state["x"], state["y"], event.x, event.y)
-
-        def finish(event):
-            x1, x2 = sorted((state["x"], event.x))
-            y1, y2 = sorted((state["y"], event.y))
-            if x2 - x1 >= 100 and y2 - y1 >= 50:
-                self.cfg["ocr_region"] = {
-                    "x": x1 / sw, "y": y1 / sh,
-                    "w": (x2 - x1) / sw, "h": (y2 - y1) / sh,
-                }
-                save_cfg(self.cfg)
-                self.status_var.set("تم حفظ منطقة التقاط النص")
-            else:
-                self.status_var.set("المنطقة صغيرة جداً؛ حاول مرة ثانية")
-            win.destroy()
-            self.root.deiconify()
-
-        def cancel(_event=None):
-            win.destroy()
-            self.root.deiconify()
-
-        canvas.bind("<ButtonPress-1>", start)
-        canvas.bind("<B1-Motion>", move)
-        canvas.bind("<ButtonRelease-1>", finish)
-        win.bind("<Escape>", cancel)
-        win.focus_force()
 
     def save_settings(self, *_):
         self.cfg["future_api_key"] = self.key_var.get().strip()
