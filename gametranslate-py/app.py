@@ -480,7 +480,9 @@ class App:
         o.overrideredirect(True)
         o.attributes("-topmost", True)
         o.attributes("-alpha", 0.85)
-        o.configure(bg="black")
+        # Make the overlay window transparent; only the subtitle label keeps a black background.
+        o.configure(bg="#ff00ff")
+        o.attributes("-transparentcolor", "#ff00ff")
         sw, sh = r.winfo_screenwidth(), r.winfo_screenheight()
         self.overlay_screen_width = sw
         self.overlay_screen_height = sh
@@ -491,7 +493,7 @@ class App:
         o.geometry(f"{self.overlay_width}x{self.overlay_height}+{self.overlay_x}+{self.overlay_y}")
         self.sub_label = tk.Label(o, text="", fg="white", bg="black", font=("Segoe UI", 24, "bold"),
                                   wraplength=self.overlay_width - 16, justify="center", anchor="s")
-        self.sub_label.pack(fill="both", expand=True, padx=8, pady=3)
+        self.sub_label.pack(anchor="s", padx=8, pady=3)
         o.withdraw()
 
         r.protocol("WM_DELETE_WINDOW", self.close)
