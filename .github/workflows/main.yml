@@ -13,6 +13,11 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - run: node --check server.js
+      - run: python -m py_compile app.py
       - run: pip install -r requirements.txt pyinstaller
       - run: pyinstaller --noconfirm --onedir --noconsole --name GameTranslate --collect-all customtkinter --collect-all rapidocr --collect-all onnxruntime --collect-all cv2 --collect-all mss --collect-all ctranslate2 --collect-all sentencepiece --collect-all huggingface_hub app.py
       - shell: pwsh
