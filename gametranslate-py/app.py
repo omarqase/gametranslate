@@ -1,6 +1,9 @@
 # GameTranslate - OCR subtitles from games and translate them to Arabic
 import os
 import sys
+import uuid
+import urllib.error
+import urllib.request
 import json
 import time
 import queue
@@ -26,7 +29,10 @@ CFG_PATH = DATA / "config.json"
 LOG_PATH = DATA / "log_py.txt"
 
 DEFAULTS = {
-    "future_api_key": "",
+    "license_code": "",
+    "device_id": "",
+    "server_url": "http://127.0.0.1:3000",
+    "source_lang": "en",
     "model": "screen",
     "ocr_region": {"x": 0.0, "y": 0.60, "w": 1.0, "h": 0.40},
     "threads": 4,
@@ -48,7 +54,10 @@ def load_cfg():
     cfg = dict(DEFAULTS)
     try:
         stored = json.loads(CFG_PATH.read_text(encoding="utf-8"))
-        cfg["future_api_key"] = stored.get("future_api_key", "")
+        cfg["license_code"] = stored.get("license_code", "")
+        cfg["device_id"] = stored.get("device_id", "")
+        cfg["server_url"] = stored.get("server_url", DEFAULTS["server_url"])
+        cfg["source_lang"] = stored.get("source_lang", "en")
         cfg["model"] = "screen"
         cfg["ocr_region"] = stored.get("ocr_region", cfg["ocr_region"])
         adv = stored.get("advanced", {})
@@ -56,17 +65,144 @@ def load_cfg():
         cfg["_advanced"] = adv
     except Exception:
         pass
+    if not cfg.get("device_id"):
+        cfg["device_id"] = uuid.uuid4().hex
     return cfg
 
 
 def save_cfg(cfg):
-    data = {"future_api_key": cfg.get("future_api_key", ""), "model": "screen", "ocr_region": cfg.get("ocr_region", DEFAULTS["ocr_region"])}
+    data = {
+        "license_code": cfg.get("license_code", ""),
+        "device_id": cfg.get("device_id", ""),
+        "server_url": cfg.get("server_url", DEFAULTS["server_url"]),
+        "source_lang": cfg.get("source_lang", "en"),
+        "model": "screen",
+        "ocr_region": cfg.get("ocr_region", DEFAULTS["ocr_region"]),
+    }
     if cfg.get("_advanced"):
         data["advanced"] = cfg["_advanced"]
     try:
         CFG_PATH.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
     except Exception as e:
         log(f"save_cfg failed: {e}")
+
+
+class LicenseError(Exception):
+    def __init__(self, message, status=0, data=None):
+        super().__init__(message)
+        self.status = status
+        self.data = data or {}
+
+
+class LicenseClient:
+    def __init__(self, base_url):
+        self.base_url = (base_url or DEFAULTS["server_url"]).rstrip("/")
+
+    def _post(self, endpoint, payload):
+        body = json.dumps(payload).encode("utf-8")
+        request = urllib.request.Request(
+            self.base_url + endpoint,
+            data=body,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=5) as response:
+                return json.loads(response.read().decode("utf-8"))
+        except urllib.error.HTTPError as error:
+            try:
+                data = json.loads(error.read().decode("utf-8"))
+            except Exception:
+                data = {}
+            raise LicenseError(data.get("error", "فشل طلب الترخيص."), error.code, data) from error
+        except (urllib.error.URLError, TimeoutError, OSError) as error:
+            raise LicenseError("تعذر الاتصال بخادم الترخيص على " + self.base_url) from error
+
+    def activate(self, code, device_id):
+        return self._post("/api/activate-code", {"code": code, "deviceId": device_id})
+
+    def consume(self, code, device_id, words):
+        return self._post("/api/consume", {"code": code, "deviceId": device_id, "words": words})
+
+
+def count_source_words(text):
+    # CJK scripts have no spaces: count their characters as billing units.
+    cjk = re.findall(r"[\u3400-\u4dbf\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]", text)
+    other = re.findall(r"[^\W_]+(?:['’][^\W_]+)?", text, flags=re.UNICODE)
+    return max(1, len(cjk) + len(other))
+
+
+M2M100_LANG_CODES = frozenset("""
+af am ar ast az ba be bg bn br bs ca ceb cs cy da de el en es et eu fa ff fi fr fy
+ga gd gl gu ha he hi hr ht hu hy id ilo is it ja jv ka kk km kn ko lb lg ln lo lt
+lv mg mk ml mn mr ms mt my ne nl no ns oc or pa pl ps pt ro ru sd si sk sl so sq
+sr ss sv sw ta th tl tn tr uk ur uz vi wo xh yi yo zh zu
+""".split())
+
+LANGUAGE_ALIASES = {
+    "english": "en", "انجليزي": "en", "الإنجليزية": "en",
+    "french": "fr", "فرنسي": "fr", "الفرنسية": "fr",
+    "german": "de", "الماني": "de", "الألمانية": "de",
+    "spanish": "es", "اسباني": "es", "الإسبانية": "es",
+    "italian": "it", "ايطالي": "it", "الإيطالية": "it",
+    "portuguese": "pt", "برتغالي": "pt", "dutch": "nl", "هولندي": "nl",
+    "polish": "pl", "بولندي": "pl", "turkish": "tr", "تركي": "tr",
+    "russian": "ru", "روسي": "ru", "ukrainian": "uk", "اوكراني": "uk",
+    "chinese": "zh", "صيني": "zh", "japanese": "ja", "ياباني": "ja",
+    "korean": "ko", "كوري": "ko", "arabic": "ar", "عربي": "ar",
+    "persian": "fa", "فارسي": "fa", "urdu": "ur", "أردو": "ur",
+    "hindi": "hi", "هندي": "hi", "thai": "th", "تايلندي": "th",
+    "greek": "el", "يوناني": "el", "vietnamese": "vi", "فيتنامي": "vi",
+    "indonesian": "id", "اندونيسي": "id", "hebrew": "he", "عبري": "he",
+    "swedish": "sv", "danish": "da", "finnish": "fi", "norwegian": "no",
+    "romanian": "ro", "czech": "cs", "hungarian": "hu", "croatian": "hr",
+    "serbian": "sr", "bulgarian": "bg", "bengali": "bn", "tamil": "ta", "telugu": "te",
+}
+
+OCR_V6_LANGS = frozenset("""
+af az bs ca cs cy da de en es et eu fi fr ga gl hr hu id is it ku la lb lt lv
+mi ms mt nl no oc pl pt qu rm ro sk sl sq sv sw tl tr uz vi
+""".split())
+
+OCR_V5_GROUPS = {
+    "ar": "arabic", "fa": "arabic", "ur": "arabic", "ps": "arabic",
+    "ru": "cyrillic", "uk": "cyrillic", "bg": "cyrillic", "be": "cyrillic",
+    "sr": "cyrillic", "mk": "cyrillic",
+    "hi": "devanagari", "ne": "devanagari", "mr": "devanagari",
+    "ja": "ch", "zh": "ch", "ko": "korean",
+    "th": "th", "el": "el", "ta": "ta", "te": "te",
+}
+
+LANGUAGE_OPTIONS = [
+    "English (en)", "French (fr)", "German (de)", "Spanish (es)",
+    "Italian (it)", "Portuguese (pt)", "Dutch (nl)", "Polish (pl)",
+    "Turkish (tr)", "Vietnamese (vi)", "Indonesian (id)", "Swedish (sv)",
+    "Danish (da)", "Finnish (fi)", "Norwegian (no)", "Romanian (ro)",
+    "Czech (cs)", "Hungarian (hu)", "Croatian (hr)", "Russian (ru)",
+    "Ukrainian (uk)", "Bulgarian (bg)", "Greek (el)", "Arabic (ar)",
+    "Persian (fa)", "Urdu (ur)", "Hindi (hi)", "Japanese (ja)",
+    "Chinese (zh)", "Korean (ko)", "Thai (th)", "Tamil (ta)", "Telugu (te)",
+]
+
+
+def normalize_source_language(value):
+    raw = str(value or "").strip().casefold()
+    match = re.search(r"\(([a-z]{2,3})\)", raw)
+    code = match.group(1) if match else raw
+    code = LANGUAGE_ALIASES.get(code, code)
+    if code not in M2M100_LANG_CODES:
+        return None
+    return code
+
+
+def get_ocr_profile(language):
+    if language == "en":
+        return ("PP-OCRv6", "en", "TINY")
+    if language in OCR_V6_LANGS:
+        return ("PP-OCRv6", language, "TINY")
+    if language in OCR_V5_GROUPS:
+        return ("PP-OCRv5", OCR_V5_GROUPS[language], "MOBILE")
+    return None
 
 
 # ---------------- القاموس واكتشاف اللعبة ----------------
@@ -119,6 +255,8 @@ class Translator:
         self.source_spm = None
         self.target_spm = None
         self.last_metrics = {}
+        self.m2m_model = None
+        self.m2m_spm = None
 
     def load(self):
         if self.model is not None:
@@ -182,7 +320,40 @@ class Translator:
             intra_threads=max(1, min(4, os.cpu_count() or 2)),
         )
 
-    def translate(self, game, terms, text):
+    def load_multilingual(self):
+        if self.m2m_model is not None and self.m2m_spm is not None:
+            return
+
+        import ctranslate2
+        import sentencepiece as spm
+        from huggingface_hub import snapshot_download
+        from huggingface_hub.utils import disable_progress_bars
+
+        disable_progress_bars()
+        model_dir = Path(snapshot_download(
+            repo_id="mydubber-org/m2m100-418M-ct2-int8",
+            revision="main",
+            cache_dir=str(DATA / "hf_cache"),
+            allow_patterns=[
+                "config.json", "model.bin", "shared_vocabulary.json",
+                "sentencepiece.bpe.model", "LICENSE",
+            ],
+        ))
+        required = ("config.json", "model.bin", "shared_vocabulary.json", "sentencepiece.bpe.model")
+        missing = [name for name in required if not (model_dir / name).is_file()]
+        if missing:
+            raise RuntimeError("ملفات نموذج M2M100 ناقصة: " + ", ".join(missing))
+
+        self.m2m_spm = spm.SentencePieceProcessor(model_file=str(model_dir / "sentencepiece.bpe.model"))
+        self.m2m_model = ctranslate2.Translator(
+            str(model_dir), device="cpu", compute_type="int8",
+            inter_threads=1, intra_threads=max(1, min(4, os.cpu_count() or 2)),
+        )
+
+    def translate(self, game, terms, text, source_lang="en"):
+        if source_lang != "en":
+            return self.translate_multilingual(game, text, source_lang)
+
         ck = game + "|" + text
         if ck in self.cache:
             return self.cache[ck]
@@ -220,6 +391,38 @@ class Translator:
         self.last = text
         return out
 
+    def translate_multilingual(self, game, text, source_lang):
+        if source_lang not in M2M100_LANG_CODES:
+            raise RuntimeError("رمز اللغة غير مدعوم في نموذج الترجمة.")
+        ck = "m2m100|" + source_lang + "|" + game + "|" + text
+        if ck in self.cache:
+            return self.cache[ck]
+        self.load_multilingual()
+
+        started = time.perf_counter()
+        try:
+            source_tokens = ["__" + source_lang + "__"] + self.m2m_spm.encode(text, out_type=str) + ["</s>"]
+            result = self.m2m_model.translate_batch(
+                [source_tokens], target_prefix=[["__ar__"]],
+                beam_size=1, max_decoding_length=128,
+            )
+            target_tokens = result[0].hypotheses[0]
+            if target_tokens and target_tokens[0] == "__ar__":
+                target_tokens = target_tokens[1:]
+            output = self.m2m_spm.decode(target_tokens).strip()
+        except Exception as error:
+            raise RuntimeError("M2M100 local translation: " + str(error)[:400]) from error
+
+        self.last_metrics = {"mode": "m2m100-int8-cpu", "total_s": time.perf_counter() - started}
+        if not output:
+            raise RuntimeError("نموذج M2M100 أعاد ترجمة فارغة.")
+        self.cache[ck] = output
+        if len(self.cache) > 300:
+            self.cache.clear()
+            self.cache[ck] = output
+        self.last = text
+        return output
+
 # ---------------- المحرك ----------------
 class Engine:
     def __init__(self, ui_q):
@@ -239,16 +442,23 @@ class Engine:
 
     def _translator_thread(self, cfg, ev, tq, ready_event):
         show = cfg["show_seconds"]
+        source_lang = cfg.get("source_lang", "en")
         tr = Translator()
+        license_client = LicenseClient(cfg.get("server_url", DEFAULTS["server_url"]))
         self.status("جاري تجهيز نموذج الترجمة المحلي...")
-        load_started = time.perf_counter()
+
         try:
-            tr.load()
-            log(f"OPUS-MT local model ready in {time.perf_counter() - load_started:.2f}s")
+            if source_lang not in M2M100_LANG_CODES or get_ocr_profile(source_lang) is None:
+                raise RuntimeError("لغة النص المحددة لا يدعمها قارئ الشاشة حالياً.")
+            if source_lang == "en":
+                tr.load()
+            else:
+                tr.load_multilingual()
+            log("translation model ready for " + source_lang)
             ready_event.set()
-        except Exception as e:
-            log(f"local model load error: {traceback.format_exc()}")
-            self.status(f"تعذر تجهيز نموذج الترجمة: {e}")
+        except Exception as error:
+            log("translation model load error: " + traceback.format_exc())
+            self.status("تعذر تجهيز نموذج الترجمة: " + str(error))
             self.ui_q.put(("stopped",))
             ev.set()
             ready_event.set()
@@ -263,22 +473,42 @@ class Engine:
             queue_wait_s = max(0.0, time.perf_counter() - queued_at) if queued_at else 0.0
             t1 = time.perf_counter()
             try:
-                ar = tr.translate(game, terms, text)
-                tr_s = time.perf_counter() - t1
+                translated = tr.translate(game, terms, text, source_lang=source_lang)
+                translate_seconds = time.perf_counter() - t1
                 metrics = tr.last_metrics
                 log(
-                    f"OPUS-MT worker=1 mode={metrics.get('mode', 'local')} "
-                    f"queue={queue_wait_s:.2f}s "
-                    f"translate={metrics.get('total_s', tr_s):.3f}s: {ar}"
+                    "translation worker=1 mode=" + str(metrics.get("mode", "local")) +
+                    " queue=" + str(round(queue_wait_s, 2)) + "s " +
+                    "translate=" + str(round(metrics.get("total_s", translate_seconds), 3)) +
+                    "s: " + translated
                 )
-                result = ar
-            except Exception as e:
-                tr_s = time.perf_counter() - t1
-                log(f"local translate error: {e}")
-                result = "(تعذرت الترجمة) " + text
+            except Exception as error:
+                log("local translate error: " + str(error))
+                self.status("تعذرت الترجمة: " + str(error))
+                continue
 
-            self.ui_q.put(("sub", result, show))
-            self.status(f"شغّال ✓ | آخر ترجمة {tr_s:.2f}ث")
+            try:
+                usage = license_client.consume(
+                    cfg.get("license_code", ""), cfg.get("device_id", ""),
+                    count_source_words(text),
+                )
+            except LicenseError as error:
+                log("license consume rejected: " + str(error))
+                if "wordsLeft" in error.data:
+                    self.ui_q.put(("balance", error.data.get("wordsLeft", 0), None, error.data.get("plan", "")))
+                self.ui_q.put(("license_blocked", str(error)))
+                ev.set()
+                break
+            except Exception:
+                log("license server unavailable: " + traceback.format_exc())
+                self.ui_q.put(("license_blocked", "تعذر الاتصال بخادم الترخيص؛ أوقفت الترجمة لحماية الرصيد."))
+                ev.set()
+                break
+
+            self.ui_q.put(("balance", usage.get("wordsLeft", 0), usage.get("quota"), usage.get("plan", "")))
+            self.ui_q.put(("sub", translated, show))
+            self.ui_q.put(("last_translation", translate_seconds))
+            self.status("شغّال ✓")
 
     def _run_screen(self, cfg, ev):
         try:
@@ -290,16 +520,30 @@ class Engine:
             # Subtitles are short English lines: use the lightweight PP-OCRv6
             # models, skip the 180-degree classifier, and never upscale the tiny ROI
             # to the detector's default 736px minimum side.
-            ocr = RapidOCR(params={
+            source_lang = cfg.get("source_lang", "en")
+            profile = get_ocr_profile(source_lang)
+            if profile is None:
+                raise RuntimeError("قارئ الشاشة لا يدعم هذه اللغة حالياً. اختر لغة مدعومة من القائمة.")
+            version, rec_lang, rec_model_name = profile
+            rec_model = getattr(ModelType, rec_model_name)
+            ocr_params = {
                 "Global.use_cls": False,
                 "Det.model_type": ModelType.TINY,
-                "Rec.model_type": ModelType.TINY,
+                "Rec.model_type": rec_model,
                 "Det.limit_type": "max",
                 "Det.limit_side_len": 960,
                 "EngineConfig.onnxruntime.intra_op_num_threads": max(1, min(4, os.cpu_count() or 4)),
                 "EngineConfig.onnxruntime.inter_op_num_threads": 1,
                 "EngineConfig.onnxruntime.enable_cpu_mem_arena": True,
-            })
+            }
+            if source_lang != "en":
+                ocr_params.update({
+                    "Det.lang_type": "multi",
+                    "Det.ocr_version": "PP-OCRv6",
+                    "Rec.lang_type": rec_lang,
+                    "Rec.ocr_version": version,
+                })
+            ocr = RapidOCR(params=ocr_params)
             monitor_region = DEFAULTS["ocr_region"]
             # Poll subtitles frequently; the wait below is only the remaining interval
             # after OCR finishes, not an extra delay added on top of OCR processing.
@@ -374,22 +618,20 @@ class Engine:
                             continue
 
                         # Reject desktop/UI text and OCR garbage before it reaches OPUS-MT.
-                        if len(line) > 140 or any(ch.isalpha() and not ch.isascii() for ch in line):
+                        if len(line) > 140:
                             continue
                         if re.search(r"(https?://|www\\.|[a-z0-9-]+\\.(com|net|org|io)\\b)", line, re.IGNORECASE):
                             continue
                         if re.search(r"type here to search|partly sunny|search the web", line, re.IGNORECASE):
                             continue
-                        letters = re.findall(r"[A-Za-z]", line)
-                        words = re.findall(r"[A-Za-z]{2,}", line)
+                        letters = re.findall(r"[^\W\d_]", line, flags=re.UNICODE)
+                        words = re.findall(r"[^\W_]{2,}", line, flags=re.UNICODE)
                         if len(letters) < 2 or not words:
-                            continue
-                        if len(letters) / max(1, len(re.sub(r"\\s", "", line))) < 0.55:
                             continue
 
                         lines.append(line)
                     found = " ".join(lines).strip()
-                    normalized = re.sub(r"[^a-z0-9']+", " ", found.lower()).strip()
+                    normalized = re.sub(r"[^\w']+", " ", found.casefold(), flags=re.UNICODE).strip()
 
                     if normalized and len(normalized) >= 3:
                         if normalized == candidate:
