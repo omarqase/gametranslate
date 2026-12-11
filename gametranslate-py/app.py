@@ -127,8 +127,10 @@ class LicenseClient:
 
 def count_source_words(text):
     # CJK scripts have no spaces: count their characters as billing units.
-    cjk = re.findall(r"[\u3400-\u4dbf\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]", text)
-    other = re.findall(r"[^\W_]+(?:['’][^\W_]+)?", text, flags=re.UNICODE)
+    cjk_pattern = r"[\u3400-\u4dbf\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]"
+    cjk = re.findall(cjk_pattern, text)
+    non_cjk_text = re.sub(cjk_pattern, " ", text)
+    other = re.findall(r"[^\W_]+(?:['’][^\W_]+)?", non_cjk_text, flags=re.UNICODE)
     return max(1, len(cjk) + len(other))
 
 
@@ -876,7 +878,7 @@ class App:
         self.status_label = ctk.CTkLabel(
             status_card, textvariable=self.status_var,
             font=("Segoe UI", 12, "bold"), text_color="#14243d",
-            anchor="e", justify="right", wraplength=480, height=30
+            anchor="e", justify="right", wraplength=480, height=42
         )
         self.status_label.pack(fill="x", padx=15, pady=(10, 2))
         self.last_translation_var = tk.StringVar(value="آخر ترجمة: —")
@@ -988,7 +990,11 @@ class App:
 
         if plan == "pro" and data.get("multilingual"):
             self.language_card.pack(fill="x", pady=(0, 12), before=self.btn)
-            self.cfg["source_lang"] = normalize_source_language(self.language_var.get()) or self.cfg.get("source_lang", "en")
+            saved_language = normalize_source_language(self.language_var.get()) or self.cfg.get("source_lang", "en")
+            if get_ocr_profile(saved_language) is None:
+                saved_language = "en"
+                self.language_var.set("English (en)")
+            self.cfg["source_lang"] = saved_language
         else:
             self.language_card.pack_forget()
             self.cfg["source_lang"] = "en"
