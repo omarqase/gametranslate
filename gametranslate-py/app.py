@@ -550,7 +550,7 @@ class Engine:
                     })
                 else:
                     ocr_params.update({
-                        "Det.lang_type": "multi",
+                        "Det.lang_type": rec_lang,
                         "Det.ocr_version": OCRVersion.PPOCRV6,
                         "Rec.lang_type": rec_lang,
                         "Rec.ocr_version": OCRVersion.PPOCRV6,
