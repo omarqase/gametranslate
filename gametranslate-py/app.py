@@ -707,9 +707,8 @@ def make_clickthrough(win):
 
 
 class App:
-    # Main dashboard uses CustomTkinter. The game overlay intentionally remains
-    # a native Tk window so Windows click-through and transparent-color behavior
-    # stay unchanged.
+    # Desktop dashboard. The actual in-game overlay remains a native Tk window
+    # to preserve its transparent-color and click-through behavior.
     def __init__(self):
         self.cfg = load_cfg()
         self.ui_q = queue.Queue()
@@ -717,88 +716,189 @@ class App:
         self.running = False
         self.hide_at = 0.0
         self.ct_done = False
+        self.license_data = None
+        self.license_client = LicenseClient(self.cfg.get("server_url"))
 
         ctk.set_appearance_mode("Light")
         ctk.set_default_color_theme("blue")
 
         r = self.root = ctk.CTk()
         r.title("GameTranslate | مترجم الألعاب")
-        r.geometry("520x510")
-        r.resizable(False, False)
+        r.geometry("580x740")
+        r.minsize(520, 650)
         r.configure(fg_color="#efe9dc")
 
         heading = ctk.CTkFrame(r, fg_color="transparent")
-        heading.pack(fill="x", padx=28, pady=(24, 16))
+        heading.pack(fill="x", padx=26, pady=(18, 12))
         ctk.CTkLabel(
-            heading, text="GameTranslate", font=("Segoe UI", 27, "bold"),
+            heading, text="GameTranslate", font=("Segoe UI", 26, "bold"),
             text_color="#14243d", anchor="e"
         ).pack(fill="x")
         ctk.CTkLabel(
-            heading, text="مترجم الألعاب الفوري", font=("Segoe UI", 15),
+            heading, text="مترجم الألعاب الفوري", font=("Segoe UI", 14),
             text_color="#596477", anchor="e"
-        ).pack(fill="x", pady=(2, 0))
+        ).pack(fill="x", pady=(1, 0))
 
-        content = ctk.CTkFrame(
-            r, fg_color="#f7f3eb", corner_radius=20,
+        body = ctk.CTkScrollableFrame(
+            r, fg_color="transparent", corner_radius=0,
+            scrollbar_button_color="#c9c1b4",
+            scrollbar_button_hover_color="#a9a091"
+        )
+        body.pack(fill="both", expand=True, padx=18, pady=(0, 4))
+
+        # License key card
+        key_card = ctk.CTkFrame(
+            body, fg_color="#f7f3eb", corner_radius=18,
             border_width=1, border_color="#d8d0c2"
         )
-        content.pack(fill="both", expand=True, padx=24, pady=(0, 22))
-
+        key_card.pack(fill="x", pady=(0, 12))
         ctk.CTkLabel(
-            content, text="إعدادات التطبيق", font=("Segoe UI", 18, "bold"),
+            key_card, text="تفعيل الاشتراك", font=("Segoe UI", 17, "bold"),
             text_color="#14243d", anchor="e"
-        ).pack(fill="x", padx=22, pady=(20, 12))
-
+        ).pack(fill="x", padx=18, pady=(15, 8))
         ctk.CTkLabel(
-            content, text="مفتاح API (قريباً)", font=("Segoe UI", 12, "bold"),
-            text_color="#596477", anchor="e"
-        ).pack(fill="x", padx=22, pady=(0, 6))
-        self.key_var = tk.StringVar(value=self.cfg.get("future_api_key", ""))
-        self.key_var.trace_add("write", self.save_settings)
-        self.key_entry = ctk.CTkEntry(
-            content, textvariable=self.key_var, show="*",
-            height=42, corner_radius=10, border_width=1,
-            border_color="#c9c1b4", fg_color="#fffdf8",
-            text_color="#14243d", font=("Segoe UI", 12)
-        )
-        self.key_entry.pack(fill="x", padx=22)
+            key_card, text="الصق مفتاح الاشتراك الذي حصلت عليه",
+            font=("Segoe UI", 12), text_color="#596477", anchor="e"
+        ).pack(fill="x", padx=18, pady=(0, 6))
 
-        details = ctk.CTkFrame(
-            content, fg_color="#efe9dc", corner_radius=14,
+        key_row = ctk.CTkFrame(key_card, fg_color="transparent")
+        key_row.pack(fill="x", padx=18, pady=(0, 10))
+        self.key_var = tk.StringVar(value=self.cfg.get("license_code", ""))
+        self.key_entry = ctk.CTkEntry(
+            key_row, textvariable=self.key_var,
+            placeholder_text="GT-XXXX-XXXX", height=42,
+            corner_radius=10, border_width=1, border_color="#c9c1b4",
+            fg_color="#fffdf8", text_color="#14243d",
+            font=("Consolas", 13), justify="center"
+        )
+        self.key_entry.pack(side="right", fill="x", expand=True, padx=(0, 8))
+        self.paste_button = ctk.CTkButton(
+            key_row, text="لصق", width=74, height=42, corner_radius=10,
+            fg_color="#14243d", hover_color="#243b60",
+            font=("Segoe UI", 12, "bold"), command=self.paste_license
+        )
+        self.paste_button.pack(side="left")
+
+        self.claim_button = ctk.CTkButton(
+            key_card, text="تفعيل المفتاح", command=self.claim_license,
+            height=44, corner_radius=12, font=("Segoe UI", 14, "bold"),
+            fg_color="#e5336b", hover_color="#c92759", text_color="#ffffff"
+        )
+        self.claim_button.pack(fill="x", padx=18, pady=(0, 16))
+
+        # Current plan and quota
+        plan_card = ctk.CTkFrame(
+            body, fg_color="#f7f3eb", corner_radius=18,
+            border_width=1, border_color="#d8d0c2"
+        )
+        plan_card.pack(fill="x", pady=(0, 12))
+        ctk.CTkLabel(
+            plan_card, text="حسابك", font=("Segoe UI", 17, "bold"),
+            text_color="#14243d", anchor="e"
+        ).pack(fill="x", padx=18, pady=(14, 6))
+        self.plan_var = tk.StringVar(value="الباقة: غير مفعّلة")
+        ctk.CTkLabel(
+            plan_card, textvariable=self.plan_var,
+            font=("Segoe UI", 14, "bold"), text_color="#14243d",
+            anchor="e"
+        ).pack(fill="x", padx=18, pady=(0, 4))
+        self.plan_balance_var = tk.StringVar(value="الرصيد المتبقي: —")
+        ctk.CTkLabel(
+            plan_card, textvariable=self.plan_balance_var,
+            font=("Segoe UI", 13), text_color="#596477", anchor="e"
+        ).pack(fill="x", padx=18, pady=(0, 14))
+
+        # Pro source language selector. CTkComboBox accepts either a listed
+        # language or a typed ISO-639 code/name.
+        self.language_card = ctk.CTkFrame(
+            body, fg_color="#f7f3eb", corner_radius=18,
+            border_width=1, border_color="#d8d0c2"
+        )
+        ctk.CTkLabel(
+            self.language_card, text="لغة النص — Pro",
+            font=("Segoe UI", 15, "bold"), text_color="#14243d", anchor="e"
+        ).pack(fill="x", padx=18, pady=(13, 3))
+        ctk.CTkLabel(
+            self.language_card, text="اختر اللغة أو اكتب اسمها / رمزها. الترجمة دائماً إلى العربية.",
+            font=("Segoe UI", 11), text_color="#596477", anchor="e",
+            wraplength=485, justify="right"
+        ).pack(fill="x", padx=18, pady=(0, 8))
+        self.language_var = tk.StringVar(value=self.language_display(self.cfg.get("source_lang", "en")))
+        self.language_combo = ctk.CTkComboBox(
+            self.language_card, values=LANGUAGE_OPTIONS,
+            variable=self.language_var, command=self.change_language,
+            state="normal", height=40, corner_radius=10,
+            border_color="#c9c1b4", fg_color="#fffdf8",
+            text_color="#14243d", button_color="#14243d",
+            button_hover_color="#243b60", dropdown_fg_color="#f7f3eb",
+            dropdown_text_color="#14243d", font=("Segoe UI", 12)
+        )
+        self.language_combo.pack(fill="x", padx=18, pady=(0, 14))
+        self.language_combo.bind("<Return>", self.apply_typed_language)
+        self.language_combo.bind("<FocusOut>", self.apply_typed_language)
+
+        # Engine info
+        engine_card = ctk.CTkFrame(
+            body, fg_color="#efe9dc", corner_radius=15,
             border_width=1, border_color="#ded6c9"
         )
-        details.pack(fill="x", padx=22, pady=18)
+        engine_card.pack(fill="x", pady=(0, 12))
         ctk.CTkLabel(
-            details, text="محرك الترجمة", font=("Segoe UI", 12, "bold"),
+            engine_card, text="محرك الترجمة", font=("Segoe UI", 12, "bold"),
             text_color="#596477", anchor="e"
-        ).pack(fill="x", padx=14, pady=(12, 2))
+        ).pack(fill="x", padx=15, pady=(11, 2))
+        self.engine_info_var = tk.StringVar(value="OPUS-MT محلي  ·  English → Arabic")
         ctk.CTkLabel(
-            details, text="OPUS-MT محلي  ·  English → Arabic",
-            font=("Segoe UI", 14, "bold"), text_color="#14243d", anchor="e"
-        ).pack(fill="x", padx=14, pady=(0, 10))
+            engine_card, textvariable=self.engine_info_var,
+            font=("Segoe UI", 13, "bold"), text_color="#14243d", anchor="e"
+        ).pack(fill="x", padx=15, pady=(0, 3))
         ctk.CTkLabel(
-            details, text="مصدر النص: قراءة النص داخل اللعبة باستخدام OCR",
-            font=("Segoe UI", 12), text_color="#596477", anchor="e",
-            wraplength=410
-        ).pack(fill="x", padx=14, pady=(0, 12))
+            engine_card, text="التقاط النص المكتوب داخل اللعبة باستخدام OCR",
+            font=("Segoe UI", 11), text_color="#596477", anchor="e"
+        ).pack(fill="x", padx=15, pady=(0, 11))
 
         self.btn = ctk.CTkButton(
-            content, text="تشغيل الترجمة", command=self.toggle,
+            body, text="تشغيل الترجمة", command=self.toggle,
             height=48, corner_radius=13, font=("Segoe UI", 15, "bold"),
             fg_color="#e5336b", hover_color="#c92759",
             text_color="#ffffff"
         )
-        self.btn.pack(fill="x", padx=22, pady=(0, 16))
+        self.btn.pack(fill="x", pady=(0, 12))
 
+        # Status and translation duration are intentionally separate labels:
+        # this prevents the duration from being clipped by a one-line label.
+        status_card = ctk.CTkFrame(
+            body, fg_color="#f7f3eb", corner_radius=15,
+            border_width=1, border_color="#d8d0c2"
+        )
+        status_card.pack(fill="x", pady=(0, 14))
         self.status_var = tk.StringVar(value="الحالة: متوقف")
         self.status_label = ctk.CTkLabel(
-            content, textvariable=self.status_var, font=("Segoe UI", 12),
-            text_color="#596477", anchor="e", justify="right",
-            wraplength=420
+            status_card, textvariable=self.status_var,
+            font=("Segoe UI", 12, "bold"), text_color="#14243d",
+            anchor="e", justify="right", wraplength=480, height=30
         )
-        self.status_label.pack(fill="x", padx=22, pady=(0, 18))
+        self.status_label.pack(fill="x", padx=15, pady=(10, 2))
+        self.last_translation_var = tk.StringVar(value="آخر ترجمة: —")
+        self.last_translation_label = ctk.CTkLabel(
+            status_card, textvariable=self.last_translation_var,
+            font=("Segoe UI", 11), text_color="#596477",
+            anchor="e", justify="right", wraplength=480, height=26
+        )
+        self.last_translation_label.pack(fill="x", padx=15, pady=(0, 10))
 
-        # نافذة الترجمة: لا تغيّر خلفية النص أو أبعاد وموقع الـ overlay.
+        # Temporary debug balance, pinned to the lower-right corner.
+        footer = ctk.CTkFrame(r, fg_color="transparent")
+        footer.pack(fill="x", padx=22, pady=(0, 12))
+        self.balance_debug_var = tk.StringVar(value="الرصيد: — كلمة")
+        self.balance_debug_label = ctk.CTkLabel(
+            footer, textvariable=self.balance_debug_var,
+            font=("Segoe UI", 11, "bold"), text_color="#e5336b",
+            anchor="e"
+        )
+        self.balance_debug_label.pack(side="right")
+
+        # The overlay appearance, size and click-through behavior are unchanged.
         o = self.overlay = tk.Toplevel(r)
         o.overrideredirect(True)
         o.attributes("-topmost", True)
@@ -822,22 +922,135 @@ class App:
 
         r.protocol("WM_DELETE_WINDOW", self.close)
         r.after(100, self.poll)
+        if self.cfg.get("license_code"):
+            r.after(250, lambda: self._begin_activation(self.cfg["license_code"]))
 
-    def save_settings(self, *_):
-        self.cfg["future_api_key"] = self.key_var.get().strip()
-        self.cfg["model"] = "screen"
+    @staticmethod
+    def language_display(code):
+        for item in LANGUAGE_OPTIONS:
+            match = re.search(r"\(([a-z]{2,3})\)", item)
+            if match and match.group(1) == code:
+                return item
+        return "English (en)" if code == "en" else str(code)
+
+    def paste_license(self):
+        try:
+            self.key_var.set(self.root.clipboard_get().strip())
+        except tk.TclError:
+            self.status_var.set("الحالة: الحافظة فارغة.")
+
+    def claim_license(self):
+        code = self.key_var.get().strip().upper()
+        if not code:
+            self.status_var.set("الحالة: الصق مفتاح الاشتراك أولاً.")
+            return
+        self._begin_activation(code)
+
+    def _begin_activation(self, code):
+        self.claim_button.configure(state="disabled", text="جارٍ التحقق...")
+        self.status_var.set("الحالة: جاري التحقق من المفتاح...")
+        threading.Thread(
+            target=self._activate_worker, args=(code,), daemon=True
+        ).start()
+
+    def _activate_worker(self, code):
+        try:
+            result = self.license_client.activate(code, self.cfg.get("device_id", ""))
+            self.ui_q.put(("license_activated", code, result))
+        except LicenseError as error:
+            self.ui_q.put(("license_error", str(error)))
+        except Exception as error:
+            self.ui_q.put(("license_error", "تعذر تفعيل المفتاح: " + str(error)))
+
+    def update_balance(self, words_left, quota=None, plan=None):
+        try:
+            remaining = int(words_left)
+        except (TypeError, ValueError):
+            remaining = 0
+        self.plan_balance_var.set("الرصيد المتبقي: " + format(remaining, ",") + " كلمة")
+        self.balance_debug_var.set("الرصيد: " + format(remaining, ",") + " كلمة")
+        if self.license_data is not None:
+            self.license_data["wordsLeft"] = remaining
+            if quota:
+                self.license_data["quota"] = quota
+
+    def apply_license_ui(self, data):
+        self.license_data = data
+        plan = data.get("plan", "free")
+        plan_name = data.get("planName", plan.title())
+        quota = int(data.get("quota", 0) or 0)
+        period = "شهرياً" if data.get("monthly") else "مرة واحدة"
+        self.plan_var.set(
+            "الباقة: " + plan_name + "  ·  " +
+            format(quota, ",") + " كلمة " + period
+        )
+        self.update_balance(data.get("wordsLeft", 0), quota, plan)
+
+        if plan == "pro" and data.get("multilingual"):
+            self.language_card.pack(fill="x", pady=(0, 12), before=self.btn)
+            self.cfg["source_lang"] = normalize_source_language(self.language_var.get()) or self.cfg.get("source_lang", "en")
+        else:
+            self.language_card.pack_forget()
+            self.cfg["source_lang"] = "en"
+            self.language_var.set("English (en)")
+        self.update_engine_info()
+        self.btn.configure(state="normal")
+
+    def update_engine_info(self):
+        source_lang = self.cfg.get("source_lang", "en")
+        if source_lang == "en":
+            self.engine_info_var.set("OPUS-MT محلي  ·  English → Arabic")
+        else:
+            self.engine_info_var.set("M2M100 متعدد اللغات · " + source_lang + " → Arabic")
+
+    def change_language(self, value):
+        if not self.license_data or self.license_data.get("plan") != "pro":
+            return
+        code = normalize_source_language(value)
+        if not code:
+            self.status_var.set("الحالة: اكتب رمز لغة صحيحاً مثل fr أو ja.")
+            return
+        if get_ocr_profile(code) is None:
+            self.status_var.set("الحالة: هذه اللغة غير مدعومة حالياً في OCR للشاشة.")
+            return
+        self.cfg["source_lang"] = code
+        self.language_var.set(self.language_display(code))
         save_cfg(self.cfg)
+        self.update_engine_info()
+        self.status_var.set("الحالة: لغة المصدر " + code + " → العربية.")
+
+    def apply_typed_language(self, _event=None):
+        self.change_language(self.language_combo.get())
 
     def toggle(self):
         if self.running:
             self.engine.stop()
             self.set_stopped("متوقف")
-        else:
-            self.save_settings()
-            self.running = True
-            self.btn.configure(text="إيقاف الترجمة")
-            self.status_var.set("الحالة: جاري التشغيل...")
-            self.engine.start(self.cfg)
+            return
+
+        if not self.license_data or not self.cfg.get("license_code"):
+            self.status_var.set("الحالة: فعّل مفتاح الاشتراك أولاً.")
+            return
+        if int(self.license_data.get("wordsLeft", 0) or 0) <= 0:
+            self.status_var.set("الحالة: رصيد الكلمات منتهٍ.")
+            return
+        if self.license_data.get("plan") != "pro":
+            self.cfg["source_lang"] = "en"
+        if get_ocr_profile(self.cfg.get("source_lang", "en")) is None:
+            self.status_var.set("الحالة: لغة OCR غير مدعومة.")
+            return
+
+        self.save_settings()
+        self.running = True
+        self.btn.configure(text="إيقاف الترجمة")
+        self.status_var.set("الحالة: جاري تشغيل الترجمة...")
+        self.last_translation_var.set("آخر ترجمة: —")
+        self.engine.start(dict(self.cfg))
+
+    def save_settings(self):
+        self.cfg["license_code"] = self.key_var.get().strip().upper()
+        self.cfg["model"] = "screen"
+        save_cfg(self.cfg)
 
     def set_stopped(self, text):
         self.running = False
@@ -847,17 +1060,39 @@ class App:
     def poll(self):
         try:
             while True:
-                m = self.ui_q.get_nowait()
-                if m[0] == "status":
-                    self.status_var.set("الحالة: " + m[1])
-                elif m[0] == "stopped":
+                message = self.ui_q.get_nowait()
+                kind = message[0]
+                if kind == "status":
+                    self.status_var.set("الحالة: " + message[1])
+                elif kind == "stopped":
                     self.running = False
                     self.btn.configure(text="تشغيل الترجمة")
-                elif m[0] == "hide":
+                elif kind == "license_activated":
+                    code, data = message[1], message[2]
+                    self.cfg["license_code"] = code
+                    self.apply_license_ui(data)
+                    save_cfg(self.cfg)
+                    self.key_var.set(code)
+                    self.claim_button.configure(state="normal", text="تم التفعيل ✓")
+                    self.status_var.set("الحالة: تم تفعيل الاشتراك بنجاح.")
+                elif kind == "license_error":
+                    self.claim_button.configure(state="normal", text="تفعيل المفتاح")
+                    self.status_var.set("الحالة: " + message[1])
+                elif kind == "balance":
+                    self.update_balance(message[1], message[2], message[3])
+                elif kind == "license_blocked":
+                    self.running = False
+                    self.btn.configure(text="تشغيل الترجمة")
+                    self.status_var.set("الحالة: " + message[1])
+                elif kind == "last_translation":
+                    self.last_translation_var.set(
+                        "آخر ترجمة: " + format(float(message[1]), ".2f") + " ثانية"
+                    )
+                elif kind == "hide":
                     self.overlay.withdraw()
                     self.hide_at = 0.0
-                elif m[0] == "sub":
-                    self.sub_label.config(text=m[1], wraplength=self.overlay_width - 16)
+                elif kind == "sub":
+                    self.sub_label.config(text=message[1], wraplength=self.overlay_width - 16)
                     self.overlay.geometry(
                         f"{self.overlay_width}x{self.overlay_height}+{self.overlay_x}+{self.overlay_y}"
                     )
@@ -867,9 +1102,10 @@ class App:
                     if not self.ct_done:
                         make_clickthrough(self.overlay)
                         self.ct_done = True
-                    self.hide_at = time.time() + float(m[2])
+                    self.hide_at = time.time() + float(message[2])
         except queue.Empty:
             pass
+
         if self.hide_at and time.time() > self.hide_at:
             self.overlay.withdraw()
             self.hide_at = 0.0
