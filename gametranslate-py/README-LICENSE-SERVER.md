@@ -40,7 +40,7 @@ Extend an existing paid code:
     Invoke-RestMethod -Uri "http://127.0.0.1:3000/api/admin/extend-code" -Method Post -Headers $headers -ContentType "application/json" -Body $body
 
 Plus and Pro word balances reset at the start of each UTC calendar month.
-The subscription itself expires after the number of days used when creating the code.
+The paid subscription countdown starts when the key is first activated in the desktop app.
 Free does not reset.
 
 ## Important deployment note
@@ -49,3 +49,8 @@ This localhost server is for local testing only. Every customer's 127.0.0.1
 points to that customer's own computer. A real paid product needs one centrally
 hosted HTTPS licensing server and shared production storage/database. Do not publish
 ADMIN_SECRET in the application or website.
+
+
+## Pro translation notes
+
+Pro uses an on-device M2M100 418M int8 model for non-English source languages. The first non-English Pro use downloads about 491 MB of model weights. The multilingual translation model covers 101 languages, but actual game-screen OCR support is narrower; the app only accepts languages for which its selected RapidOCR recognition profile is available. Some low-resource languages may still produce weaker OCR/translation quality. English continues to use the smaller OPUS-MT model.
