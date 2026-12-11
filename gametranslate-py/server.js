@@ -287,17 +287,20 @@ const server = http.createServer(async (req, res) => {
         return send(res, 400, { error: 'بيانات خصم الكلمات غير صحيحة.' });
       }
 
-      const user = await getUserByCode(code);
-      if (!user) return send(res, 404, { error: 'المفتاح غير معروف.' });
-      if (expired(user)) return send(res, 403, { error: 'انتهت صلاحية الاشتراك.' });
-      if (!user.deviceId || user.deviceId !== device) {
-        return send(res, 403, { error: 'المفتاح غير مفعّل على هذا الجهاز.' });
-      }
-
-      const sub = user.sub;
+      const sub = await storage.getItem('code:' + code);
+      if (!sub) return send(res, 404, { error: 'المفتاح غير معروف.' });
       if (lockedUsers.has(sub)) return send(res, 429, { error: 'انتظر لحظة ثم حاول مجدداً.' });
+
       lockedUsers.add(sub);
       try {
+        // Read the latest persisted user record only after acquiring the lock.
+        const user = await storage.getItem('user:' + sub);
+        if (!user) return send(res, 404, { error: 'المفتاح غير معروف.' });
+        if (expired(user)) return send(res, 403, { error: 'انتهت صلاحية الاشتراك.' });
+        if (!user.deviceId || user.deviceId !== device) {
+          return send(res, 403, { error: 'المفتاح غير مفعّل على هذا الجهاز.' });
+        }
+
         await refreshMonthlyBalance(user);
         if (user.wordsLeft < count) {
           await storage.setItem('user:' + sub, user);
@@ -307,6 +310,7 @@ const server = http.createServer(async (req, res) => {
             plan: user.plan,
           });
         }
+
         user.wordsLeft -= count;
         user.lastUsedAt = Date.now();
         await storage.setItem('user:' + sub, user);
