@@ -1,6 +1,6 @@
 numpy
 psutil
-rapidocr
+rapidocr>=3.10.0
 onnxruntime
 mss
 opencv-python-headless
@@ -8,4 +8,3 @@ ctranslate2
 sentencepiece
 huggingface_hub
 customtkinter
-
