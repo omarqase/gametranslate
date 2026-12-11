@@ -539,12 +539,22 @@ class Engine:
                 "EngineConfig.onnxruntime.enable_cpu_mem_arena": True,
             }
             if source_lang != "en":
-                ocr_params.update({
-                    "Det.lang_type": "multi",
-                    "Det.ocr_version": "PP-OCRv6",
-                    "Rec.lang_type": rec_lang,
-                    "Rec.ocr_version": version,
-                })
+                if version == "PP-OCRv5":
+                    ocr_params.update({
+                        "Det.lang_type": "multi",
+                        "Det.ocr_version": "PP-OCRv5",
+                        "Det.model_type": ModelType.MOBILE,
+                        "Rec.lang_type": rec_lang,
+                        "Rec.ocr_version": "PP-OCRv5",
+                        "Rec.model_type": ModelType.MOBILE,
+                    })
+                else:
+                    ocr_params.update({
+                        "Det.lang_type": "multi",
+                        "Det.ocr_version": "PP-OCRv6",
+                        "Rec.lang_type": rec_lang,
+                        "Rec.ocr_version": "PP-OCRv6",
+                    })
             ocr = RapidOCR(params=ocr_params)
             monitor_region = DEFAULTS["ocr_region"]
             # Poll subtitles frequently; the wait below is only the remaining interval
