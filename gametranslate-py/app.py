@@ -161,7 +161,7 @@ def valid_ocr_text(text, source_lang):
     if source_lang in LATIN_OCR_LANGS:
         if re.search(r"[\u0600-\u06ff\u0750-\u077f\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af\u0400-\u04ff\u0370-\u03ff]", text):
             return False
-    if source_lang == "tr" and re.search(r"[^A-Za-zçğıöşüÇĞİÖŞÜ0-9\\s.,!?;:'’()\\-]", text):
+    if source_lang == "tr" and re.search(r"[^A-Za-zçğıöşüÇĞİÖŞÜ0-9 .,!?;:'’()-]", text):
         return False
 
     return True
