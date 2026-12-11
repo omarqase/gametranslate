@@ -7,3 +7,5 @@ opencv-python-headless
 ctranslate2
 sentencepiece
 huggingface_hub
+customtkinter
+
