@@ -130,7 +130,7 @@ def count_source_words(text):
     cjk_pattern = r"[\u3400-\u4dbf\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]"
     cjk = re.findall(cjk_pattern, text)
     non_cjk_text = re.sub(cjk_pattern, " ", text)
-    other = re.findall(r"[^\W_]+(?:['’][^\W_]+)?", non_cjk_text, flags=re.UNICODE)
+    other = re.findall(r"[^\W\d_]+(?:['’][^\W\d_]+)?", non_cjk_text, flags=re.UNICODE)
     return max(1, len(cjk) + len(other))
 
 
@@ -949,6 +949,11 @@ class App:
         self._begin_activation(code)
 
     def _begin_activation(self, code):
+        self.license_data = None
+        self.plan_var.set("الباقة: جاري التحقق...")
+        self.plan_balance_var.set("الرصيد المتبقي: —")
+        self.balance_debug_var.set("الرصيد: — كلمة")
+        self.btn.configure(state="disabled")
         self.claim_button.configure(state="disabled", text="جارٍ التحقق...")
         self.status_var.set("الحالة: جاري التحقق من المفتاح...")
         threading.Thread(
