@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>GameTranslate | تفعيل الرصيد المجاني</title>
+<script src="https://accounts.google.com/gsi/client" async defer></script>
+<style>
+:root{--bg:#efe9dc;--ink:#14243d;--pink:#e5336b;--line:rgba(20,36,61,.16)}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font-family:Tahoma,Arial,sans-serif;min-height:100vh;display:grid;place-items:center;padding:20px}
+main{width:min(100%,520px);background:#f7f3eb;border:1px solid var(--line);border-radius:24px;padding:30px;box-shadow:0 18px 55px #14243d12}
+h1{margin:0 0 8px;font-size:28px}p{color:#596477;line-height:1.7}
+.plans{display:grid;grid-template-columns:repeat(3,1fr);gap:9px;margin:22px 0}
+.plan{border:1px solid var(--line);border-radius:14px;padding:12px 8px;text-align:center}
+.plan b{display:block;font-size:17px}.plan small{color:#596477}
+#googleButton{display:flex;justify-content:center;margin:24px auto 10px}
+#result{display:none;margin-top:18px;border:1px dashed var(--pink);border-radius:14px;padding:15px}
+#code{direction:ltr;text-align:center;font:bold 25px ui-monospace,monospace;margin:12px;word-break:break-all}
+button{border:0;border-radius:999px;background:var(--pink);color:white;padding:11px 20px;font-weight:bold;cursor:pointer}
+.note{font-size:13px;color:#596477}
+</style>
+</head>
+<body><main>
+<h1>GameTranslate</h1>
+<p>سجّل الدخول بحساب Google للحصول على مفتاح Free واحد يحتوي على 1,000 كلمة. الرصيد المجاني لا يتجدد ولا يمكن إنشاء مفتاح مجاني ثانٍ للحساب نفسه.</p>
+<div class="plans">
+<div class="plan"><b>Free · $0</b><small>1,000 كلمة مرة واحدة</small></div>
+<div class="plan"><b>Plus · $20</b><small>5 مليون / شهر</small></div>
+<div class="plan"><b>Pro · $50</b><small>100 مليون / شهر</small></div>
+</div>
+<div id="googleButton"></div>
+<div id="result"><strong id="resultTitle">مفتاحك</strong><div id="code"></div><p id="balance"></p><button id="copy">نسخ المفتاح</button></div>
+<p class="note">بعد الحصول على المفتاح، الصقه داخل تطبيق GameTranslate واضغط «تفعيل المفتاح».</p>
+<p id="error" class="note"></p>
+</main>
+<script>
+let currentCode = "";
+async function onGoogleCredential(response) {
+  const error = document.getElementById("error");
+  error.textContent = "جاري إصدار المفتاح...";
+  try {
+    const res = await fetch("/api/claim-code", {
+      method: "POST", headers: {"Content-Type":"application/json"},
+      body: JSON.stringify({credential: response.credential})
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || "تعذر إصدار المفتاح.");
+    currentCode = data.code;
+    document.getElementById("code").textContent = currentCode;
+    document.getElementById("balance").textContent =
+      "الرصيد المتبقي: " + Number(data.wordsLeft).toLocaleString("en-US") + " كلمة";
+    document.getElementById("resultTitle").textContent =
+      data.existing ? "هذا مفتاح حسابك الحالي (لم يتم شحن رصيد جديد)" : "تم إنشاء مفتاح Free";
+    document.getElementById("result").style.display = "block";
+    error.textContent = "";
+  } catch (e) { error.textContent = e.message; }
+}
+document.getElementById("copy").addEventListener("click", async () => {
+  if (!currentCode) return;
+  try { await navigator.clipboard.writeText(currentCode); }
+  catch { document.getElementById("error").textContent = "انسخ المفتاح يدوياً."; }
+});
+async function init() {
+  try {
+    const config = await fetch("/api/config").then(r => r.json());
+    if (!window.google || !config.googleClientId) throw new Error("Google sign-in is unavailable.");
+    google.accounts.id.initialize({client_id:config.googleClientId,callback:onGoogleCredential});
+    google.accounts.id.renderButton(document.getElementById("googleButton"),
+      {theme:"filled_black",size:"large",shape:"pill",text:"continue_with",locale:"ar"});
+  } catch(e) { document.getElementById("error").textContent = e.message; }
+}
+window.addEventListener("load", () => setTimeout(init, 300));
+</script>
+</body></html>
