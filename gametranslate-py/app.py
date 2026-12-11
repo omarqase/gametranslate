@@ -516,7 +516,7 @@ class Engine:
         try:
             self.status("جاري تجهيز قارئ الترجمة على الشاشة...")
             from mss import MSS
-            from rapidocr import ModelType, RapidOCR
+            from rapidocr import ModelType, OCRVersion, RapidOCR
             import cv2
 
             # Subtitles are short English lines: use the lightweight PP-OCRv6
@@ -542,18 +542,18 @@ class Engine:
                 if version == "PP-OCRv5":
                     ocr_params.update({
                         "Det.lang_type": "multi",
-                        "Det.ocr_version": "PP-OCRv5",
+                        "Det.ocr_version": OCRVersion.PPOCRV5,
                         "Det.model_type": ModelType.MOBILE,
                         "Rec.lang_type": rec_lang,
-                        "Rec.ocr_version": "PP-OCRv5",
+                        "Rec.ocr_version": OCRVersion.PPOCRV5,
                         "Rec.model_type": ModelType.MOBILE,
                     })
                 else:
                     ocr_params.update({
                         "Det.lang_type": "multi",
-                        "Det.ocr_version": "PP-OCRv6",
+                        "Det.ocr_version": OCRVersion.PPOCRV6,
                         "Rec.lang_type": rec_lang,
-                        "Rec.ocr_version": "PP-OCRv6",
+                        "Rec.ocr_version": OCRVersion.PPOCRV6,
                     })
             ocr = RapidOCR(params=ocr_params)
             monitor_region = DEFAULTS["ocr_region"]
