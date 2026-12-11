@@ -165,12 +165,14 @@ async function issueLicense(planName, durationDays) {
     wordsLeft: plan.quota,
     periodKey: currentPeriod(),
     createdAt: Date.now(),
-    expiresAt: Date.now() + durationDays * 24 * 60 * 60 * 1000,
+    durationDays,
+    activatedAt: null,
+    expiresAt: null,
     deviceId: null,
   };
   await storage.setItem('user:' + sub, user);
   await storage.setItem('code:' + code, sub);
-  return { code, plan: planName, quota: plan.quota, expiresAt: user.expiresAt };
+  return { code, plan: planName, quota: plan.quota, durationDays, activationRequired: true };
 }
 
 const server = http.createServer(async (req, res) => {
@@ -247,7 +249,15 @@ const server = http.createServer(async (req, res) => {
       if (user.deviceId && user.deviceId !== device) {
         return send(res, 409, { error: 'هذا المفتاح مفعّل على جهاز آخر.' });
       }
-      if (!user.deviceId) user.deviceId = device;
+      if (!user.deviceId) {
+        user.deviceId = device;
+        if (user.plan !== "free" && !user.activatedAt) {
+          user.activatedAt = Date.now();
+          user.expiresAt = user.activatedAt + Number(user.durationDays || 30) * 24 * 60 * 60 * 1000;
+          user.periodKey = currentPeriod();
+          user.wordsLeft = user.quota;
+        }
+      }
 
       await refreshMonthlyBalance(user);
       await storage.setItem('user:' + sub, user);
@@ -315,7 +325,8 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname === '/api/admin/create-code' && req.method === 'POST') {
       if (!adminAuthorized(req)) return send(res, 401, { error: 'غير مصرح.' });
       const { plan, days } = await readBody(req);
-      const duration = Math.max(1, Math.min(366, Math.floor(Number(days || 30))));
+      const requestedDays = Number(days || 30);
+      const duration = Number.isFinite(requestedDays) ? Math.max(1, Math.min(366, Math.floor(requestedDays))) : 30;
       try {
         const result = await issueLicense(String(plan || '').toLowerCase(), duration);
         console.log('Admin created', result.plan, 'license');
@@ -330,7 +341,8 @@ const server = http.createServer(async (req, res) => {
       if (!adminAuthorized(req)) return send(res, 401, { error: 'غير مصرح.' });
       const { code: rawCode, days } = await readBody(req);
       const code = normalizeCode(rawCode);
-      const duration = Math.max(1, Math.min(366, Math.floor(Number(days || 30))));
+      const requestedDays = Number(days || 30);
+      const duration = Number.isFinite(requestedDays) ? Math.max(1, Math.min(366, Math.floor(requestedDays))) : 30;
       const user = await getUserByCode(code);
       if (!user || !['plus', 'pro'].includes(user.plan)) {
         return send(res, 404, { error: 'اشتراك Plus/Pro غير موجود.' });
