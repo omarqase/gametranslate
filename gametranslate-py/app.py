@@ -34,7 +34,7 @@ DEFAULTS = {
     "server_url": "http://127.0.0.1:3000",
     "source_lang": "en",
     "model": "screen",
-    "ocr_region": {"x": 0.0, "y": 0.60, "w": 1.0, "h": 0.40},
+    "ocr_region": {"x": 0.25, "y": 0.60, "w": 0.50, "h": 0.40},
     "threads": 4,
     "vad_threshold": 0.01,
     "silence_ms": 250,
