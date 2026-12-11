@@ -133,6 +133,52 @@ def count_source_words(text):
     other = re.findall(r"[^\W\d_]+(?:['’][^\W\d_]+)?", non_cjk_text, flags=re.UNICODE)
     return max(1, len(cjk) + len(other))
 
+LATIN_OCR_LANGS = frozenset("""
+af ast az bs ca cs cy da de en es et eu fi fr ga gl hr hu id is it ku la lb lt lv
+mi ms mt nl no oc pl pt qu rm ro sk sl sq sv sw tl tr uz vi
+""".split())
+
+
+def valid_ocr_text(text, source_lang):
+    text = str(text or "").strip()
+    if len(text) < 3 or len(text) > 220:
+        return False
+
+    visible = [char for char in text if not char.isspace()]
+    letters = [char for char in visible if char.isalpha()]
+    digits = sum(char.isdigit() for char in visible)
+    if len(letters) < 3 or len(letters) / max(1, len(visible)) < 0.62:
+        return False
+    if digits / max(1, len(visible)) > 0.18:
+        return False
+
+    words = re.findall(r"[^\W\d_]+", text, flags=re.UNICODE)
+    if not words or len(words) > 32:
+        return False
+    if re.search(r"\b(\w+)(?:\s+\1){3,}\b", text, re.IGNORECASE):
+        return False
+
+    if source_lang in LATIN_OCR_LANGS:
+        if re.search(r"[\u0600-\u06ff\u0750-\u077f\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af\u0400-\u04ff\u0370-\u03ff]", text):
+            return False
+
+    return True
+
+
+def suspicious_translation(output, source_text):
+    words = re.findall(r"[^\W\d_]+", str(output or "").casefold(), flags=re.UNICODE)
+    if len(words) >= 8:
+        counts = {}
+        for word in words:
+            counts[word] = counts.get(word, 0) + 1
+        if max(counts.values()) / len(words) >= 0.35:
+            return True
+        if re.search(r"\b(\w+(?:\s+\w+){0,2})(?:\s+\1){2,}\b", output, re.IGNORECASE):
+            return True
+
+    source_words = re.findall(r"[^\W\d_]+", str(source_text or ""), flags=re.UNICODE)
+    return len(words) > 20 and len(source_words) >= 3 and len(words) > len(source_words) * 5
+
 
 M2M100_LANG_CODES = frozenset("""
 af am ar ast az ba be bg bn br bs ca ceb cs cy da de el en es et eu fa ff fi fr fy
@@ -452,11 +498,15 @@ class Engine:
         try:
             if source_lang not in M2M100_LANG_CODES or get_ocr_profile(source_lang) is None:
                 raise RuntimeError("لغة النص المحددة لا يدعمها قارئ الشاشة حالياً.")
+            model_load_started = time.perf_counter()
             if source_lang == "en":
                 tr.load()
             else:
                 tr.load_multilingual()
-            log("translation model ready for " + source_lang)
+            log(
+                "translation model ready for " + source_lang +
+                " load=" + str(round(time.perf_counter() - model_load_started, 2)) + "s"
+            )
             ready_event.set()
         except Exception as error:
             log("translation model load error: " + traceback.format_exc())
@@ -477,6 +527,12 @@ class Engine:
             try:
                 translated = tr.translate(game, terms, text, source_lang=source_lang)
                 translate_seconds = time.perf_counter() - t1
+                if suspicious_translation(translated, text):
+                    log(
+                        "translation rejected as repetitive/invalid " +
+                        "translate=" + str(round(translate_seconds, 3)) + "s input=" + text[:180]
+                    )
+                    continue
                 metrics = tr.last_metrics
                 log(
                     "translation worker=1 mode=" + str(metrics.get("mode", "local")) +
@@ -555,7 +611,9 @@ class Engine:
                         "Rec.lang_type": rec_lang,
                         "Rec.ocr_version": OCRVersion.PPOCRV6,
                     })
+            ocr_load_started = time.perf_counter()
             ocr = RapidOCR(params=ocr_params)
+            log("OCR model ready load=" + str(round(time.perf_counter() - ocr_load_started, 2)) + "s")
             monitor_region = DEFAULTS["ocr_region"]
             # Poll subtitles frequently; the wait below is only the remaining interval
             # after OCR finishes, not an extra delay added on top of OCR processing.
@@ -636,13 +694,13 @@ class Engine:
                             continue
                         if re.search(r"type here to search|partly sunny|search the web", line, re.IGNORECASE):
                             continue
-                        letters = re.findall(r"[^\W\d_]", line, flags=re.UNICODE)
-                        words = re.findall(r"[^\W_]{2,}", line, flags=re.UNICODE)
-                        if len(letters) < 2 or not words:
+                        if not valid_ocr_text(line, source_lang):
                             continue
 
                         lines.append(line)
                     found = " ".join(lines).strip()
+                    if not valid_ocr_text(found, source_lang):
+                        found = ""
                     normalized = re.sub(r"[^\w']+", " ", found.casefold(), flags=re.UNICODE).strip()
 
                     if normalized and len(normalized) >= 3:
