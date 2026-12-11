@@ -66,10 +66,39 @@ function publicLicense(user) {
   };
 }
 
+function migrateUser(user) {
+  if (!user) return user;
+  let changed = false;
+
+  // Compatibility with the earlier LocalPlay server schema.
+  if (!PLANS[user.plan]) {
+    user.plan = 'free';
+    user.quota = PLANS.free.quota;
+    user.wordsLeft = Number.isFinite(Number(user.wordsLeft))
+      ? Math.max(0, Math.min(PLANS.free.quota, Math.floor(Number(user.wordsLeft))))
+      : PLANS.free.quota;
+    user.periodKey = null;
+    changed = true;
+  }
+  if (!Object.prototype.hasOwnProperty.call(user, 'deviceId')) {
+    user.deviceId = null;
+    changed = true;
+  }
+  if (!Object.prototype.hasOwnProperty.call(user, 'expiresAt')) {
+    user.expiresAt = null;
+    changed = true;
+  }
+  return changed ? user : user;
+}
+
 async function getUserByCode(code) {
   const sub = await storage.getItem('code:' + normalizeCode(code));
   if (!sub) return null;
-  return await storage.getItem('user:' + sub);
+  const user = await storage.getItem('user:' + sub);
+  if (!user) return null;
+  const migrated = migrateUser(user);
+  await storage.setItem('user:' + sub, migrated);
+  return migrated;
 }
 
 function expired(user) {
@@ -201,6 +230,10 @@ const server = http.createServer(async (req, res) => {
       try {
         let user = await storage.getItem('user:' + google.sub);
         const existing = Boolean(user);
+        if (user) {
+          user = migrateUser(user);
+          await storage.setItem('user:' + google.sub, user);
+        }
 
         if (!user) {
           const code = await uniqueCode();
@@ -243,8 +276,9 @@ const server = http.createServer(async (req, res) => {
       if (!code || !device) return send(res, 400, { error: 'أدخل المفتاح ومعرّف الجهاز.' });
 
       const sub = await storage.getItem('code:' + code);
-      const user = sub && await storage.getItem('user:' + sub);
+      let user = sub && await storage.getItem('user:' + sub);
       if (!user) return send(res, 404, { error: 'المفتاح غير صحيح.' });
+      user = migrateUser(user);
       if (expired(user)) return send(res, 403, { error: 'انتهت صلاحية الاشتراك.' });
       if (user.deviceId && user.deviceId !== device) {
         return send(res, 409, { error: 'هذا المفتاح مفعّل على جهاز آخر.' });
