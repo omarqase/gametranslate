@@ -13,6 +13,7 @@ from pathlib import Path
 
 import numpy as np
 import tkinter as tk
+import customtkinter as ctk
 
 # The packaged Windows app has no console stdout; prevent tqdm from writing to None.
 os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
@@ -464,6 +465,9 @@ def make_clickthrough(win):
 
 
 class App:
+    # Main dashboard uses CustomTkinter. The game overlay intentionally remains
+    # a native Tk window so Windows click-through and transparent-color behavior
+    # stay unchanged.
     def __init__(self):
         self.cfg = load_cfg()
         self.ui_q = queue.Queue()
@@ -472,30 +476,91 @@ class App:
         self.hide_at = 0.0
         self.ct_done = False
 
-        r = self.root = tk.Tk()
-        r.title("GameTranslate - مترجم الألعاب")
-        r.geometry("440x420")
-        r.resizable(False, False)
-        f = ("Segoe UI", 11)
+        ctk.set_appearance_mode("Light")
+        ctk.set_default_color_theme("blue")
 
-        tk.Label(r, text=":مفتاح API (قريباً)", font=f, anchor="e").pack(fill="x", padx=20, pady=(15, 2))
+        r = self.root = ctk.CTk()
+        r.title("GameTranslate | مترجم الألعاب")
+        r.geometry("520x510")
+        r.resizable(False, False)
+        r.configure(fg_color="#efe9dc")
+
+        heading = ctk.CTkFrame(r, fg_color="transparent")
+        heading.pack(fill="x", padx=28, pady=(24, 16))
+        ctk.CTkLabel(
+            heading, text="GameTranslate", font=("Segoe UI", 27, "bold"),
+            text_color="#14243d", anchor="e"
+        ).pack(fill="x")
+        ctk.CTkLabel(
+            heading, text="مترجم الألعاب الفوري", font=("Segoe UI", 15),
+            text_color="#596477", anchor="e"
+        ).pack(fill="x", pady=(2, 0))
+
+        content = ctk.CTkFrame(
+            r, fg_color="#f7f3eb", corner_radius=20,
+            border_width=1, border_color="#d8d0c2"
+        )
+        content.pack(fill="both", expand=True, padx=24, pady=(0, 22))
+
+        ctk.CTkLabel(
+            content, text="إعدادات التطبيق", font=("Segoe UI", 18, "bold"),
+            text_color="#14243d", anchor="e"
+        ).pack(fill="x", padx=22, pady=(20, 12))
+
+        ctk.CTkLabel(
+            content, text="مفتاح API (قريباً)", font=("Segoe UI", 12, "bold"),
+            text_color="#596477", anchor="e"
+        ).pack(fill="x", padx=22, pady=(0, 6))
         self.key_var = tk.StringVar(value=self.cfg.get("future_api_key", ""))
         self.key_var.trace_add("write", self.save_settings)
-        tk.Entry(r, textvariable=self.key_var, show="*", font=f).pack(fill="x", padx=20)
+        self.key_entry = ctk.CTkEntry(
+            content, textvariable=self.key_var, show="*",
+            height=42, corner_radius=10, border_width=1,
+            border_color="#c9c1b4", fg_color="#fffdf8",
+            text_color="#14243d", font=("Segoe UI", 12)
+        )
+        self.key_entry.pack(fill="x", padx=22)
 
-        tk.Label(r, text="محرك الترجمة: OPUS-MT محلي (English → Arabic)", font=f, anchor="e").pack(fill="x", padx=20, pady=(10, 4))
-        tk.Label(r, text="مصدر الترجمة: قراءة النص المكتوب داخل اللعبة (OCR)", font=f, anchor="e").pack(fill="x", padx=20, pady=(4, 4))
-        self.btn = tk.Button(r, text="تشغيل الترجمة", font=("Segoe UI", 13, "bold"), command=self.toggle, height=2)
-        self.btn.pack(fill="x", padx=20, pady=10)
+        details = ctk.CTkFrame(
+            content, fg_color="#efe9dc", corner_radius=14,
+            border_width=1, border_color="#ded6c9"
+        )
+        details.pack(fill="x", padx=22, pady=18)
+        ctk.CTkLabel(
+            details, text="محرك الترجمة", font=("Segoe UI", 12, "bold"),
+            text_color="#596477", anchor="e"
+        ).pack(fill="x", padx=14, pady=(12, 2))
+        ctk.CTkLabel(
+            details, text="OPUS-MT محلي  ·  English → Arabic",
+            font=("Segoe UI", 14, "bold"), text_color="#14243d", anchor="e"
+        ).pack(fill="x", padx=14, pady=(0, 10))
+        ctk.CTkLabel(
+            details, text="مصدر النص: قراءة النص داخل اللعبة باستخدام OCR",
+            font=("Segoe UI", 12), text_color="#596477", anchor="e",
+            wraplength=410
+        ).pack(fill="x", padx=14, pady=(0, 12))
+
+        self.btn = ctk.CTkButton(
+            content, text="تشغيل الترجمة", command=self.toggle,
+            height=48, corner_radius=13, font=("Segoe UI", 15, "bold"),
+            fg_color="#e5336b", hover_color="#c92759",
+            text_color="#ffffff"
+        )
+        self.btn.pack(fill="x", padx=22, pady=(0, 16))
 
         self.status_var = tk.StringVar(value="الحالة: متوقف")
-        tk.Label(r, textvariable=self.status_var, font=f, wraplength=400, justify="right", anchor="e").pack(fill="x", padx=20)
-        # نافذة الترجمة
+        self.status_label = ctk.CTkLabel(
+            content, textvariable=self.status_var, font=("Segoe UI", 12),
+            text_color="#596477", anchor="e", justify="right",
+            wraplength=420
+        )
+        self.status_label.pack(fill="x", padx=22, pady=(0, 18))
+
+        # نافذة الترجمة: لا تغيّر خلفية النص أو أبعاد وموقع الـ overlay.
         o = self.overlay = tk.Toplevel(r)
         o.overrideredirect(True)
         o.attributes("-topmost", True)
         o.attributes("-alpha", 0.85)
-        # Make the overlay window transparent; only the subtitle label keeps a black background.
         o.configure(bg="#ff00ff")
         o.attributes("-transparentcolor", "#ff00ff")
         sw, sh = r.winfo_screenwidth(), r.winfo_screenheight()
@@ -506,14 +571,15 @@ class App:
         self.overlay_x = (sw - self.overlay_width) // 2
         self.overlay_y = sh - self.overlay_height
         o.geometry(f"{self.overlay_width}x{self.overlay_height}+{self.overlay_x}+{self.overlay_y}")
-        self.sub_label = tk.Label(o, text="", fg="white", bg="black", font=("Segoe UI", 24, "bold"),
-                                  wraplength=self.overlay_width - 16, justify="center", anchor="s")
+        self.sub_label = tk.Label(
+            o, text="", fg="white", bg="black", font=("Segoe UI", 24, "bold"),
+            wraplength=self.overlay_width - 16, justify="center", anchor="s"
+        )
         self.sub_label.pack(side="bottom", padx=8, pady=(0, 24))
         o.withdraw()
 
         r.protocol("WM_DELETE_WINDOW", self.close)
         r.after(100, self.poll)
-
 
     def save_settings(self, *_):
         self.cfg["future_api_key"] = self.key_var.get().strip()
@@ -527,12 +593,13 @@ class App:
         else:
             self.save_settings()
             self.running = True
-            self.btn.config(text="إيقاف الترجمة")
+            self.btn.configure(text="إيقاف الترجمة")
+            self.status_var.set("الحالة: جاري التشغيل...")
             self.engine.start(self.cfg)
 
     def set_stopped(self, text):
         self.running = False
-        self.btn.config(text="تشغيل الترجمة")
+        self.btn.configure(text="تشغيل الترجمة")
         self.status_var.set("الحالة: " + text)
 
     def poll(self):
@@ -543,7 +610,7 @@ class App:
                     self.status_var.set("الحالة: " + m[1])
                 elif m[0] == "stopped":
                     self.running = False
-                    self.btn.config(text="تشغيل الترجمة")
+                    self.btn.configure(text="تشغيل الترجمة")
                 elif m[0] == "hide":
                     self.overlay.withdraw()
                     self.hide_at = 0.0
